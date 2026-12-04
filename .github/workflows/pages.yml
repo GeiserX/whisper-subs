@@ -12,6 +12,7 @@ on:
     paths:
       - 'docs/**'
       - 'zensical.toml'
+      - 'overrides/**'
       - 'manifest.json'
       - '.github/workflows/pages.yml'
       - '.github/scripts/site-check.py'
