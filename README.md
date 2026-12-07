@@ -72,17 +72,16 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 - [quality-gate-encoder](https://github.com/GeiserX/quality-gate-encoder) (formerly jellyfin-encoder): automatic 720p HEVC, H.264 or AV1 copies with hardware acceleration
 - [jellyfin-telegram-channel-sync](https://github.com/GeiserX/jellyfin-telegram-channel-sync): sync Jellyfin access with Telegram channel membership
 
-## Support this project
+## Useful tools & discounts
 
-Some links below are referral links — using them supports this project at no extra cost to you.
+If you are clearing a large subtitle backlog or hosting Jellyfin, these tools and discounts pair well with WhisperSubs:
 
-- [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB): a server for Jellyfin and a WhisperSubs worker, up to 20% off your first 12+ month plan with the code `ZETQINFOOMAB`.
-- [Railway](https://railway.com?referralCode=QfZlHJ): run the worker container as a managed service, with $20 credit when you upgrade to a paid plan.
-- [Vast.ai](https://cloud.vast.ai/?ref_id=452772): rent a GPU by the hour for a fast remote Whisper worker.
+- **[Vast.ai](https://cloud.vast.ai/?ref_id=452772)** — hourly GPUs for fast batch transcription with a remote Whisper worker.
+- **[Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB)** — a server for Jellyfin and a WhisperSubs worker; **up to 20% off** your first 12+ month plan (code `ZETQINFOOMAB`).
+- **[CashPilot](https://github.com/GeiserX/CashPilot)** — another project by the same author: a self-hosted dashboard that puts idle homelab hardware to work.
+- More tools and discounts across GeiserX projects: **[geiserx.github.io/referrals](https://geiserx.github.io/referrals/)**, and the [Tools & Discounts page](https://geiserx.github.io/whisper-subs/tools/) has the details.
 
-[CashPilot](https://github.com/GeiserX/CashPilot) is a self-hosted dashboard that runs passive-income apps on hardware you already have. What it earns depends on your country, ISP and hardware. Its sign-up links are referral links that also support these projects. Every offer is on [geiserx.github.io/referrals](https://geiserx.github.io/referrals/), and the [support page](https://geiserx.github.io/whisper-subs/support/) has the details.
-
-A star on GitHub helps other people find the project. You can also back the work on [GitHub Sponsors](https://github.com/sponsors/geiserx) or [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).
+<sub>Some links above may be affiliate links — if you use them, the author may earn a small commission at no extra cost to you, which helps keep WhisperSubs maintained. Direct support: [GitHub Sponsors](https://github.com/sponsors/geiserx) · [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).</sub>
 
 ## License
 

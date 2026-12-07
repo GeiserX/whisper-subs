@@ -111,9 +111,9 @@ hide:
 - What is planned: the [roadmap on GitHub](https://github.com/GeiserX/whisper-subs/blob/main/ROADMAP.md). What changed: the [releases](https://github.com/GeiserX/whisper-subs/releases).
 - The plugin catalog URL for Jellyfin is `https://geiserx.github.io/whisper-subs/manifest.json`.
 
-## Support this project
+## Useful tools & discounts
 
-Hosting for Jellyfin and a Whisper worker, GPU rental, and direct sponsorship are on [Support this project](support.md).
+Looking for hourly GPUs to clear a large subtitle backlog, or a server for Jellyfin and a Whisper worker? See [Tools & Discounts](tools.md).
 
 ## License
 
