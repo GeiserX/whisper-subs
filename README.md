@@ -76,8 +76,8 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 
 **Disclosure.** The hosting links below are affiliate links: if you sign up through them, the maintainer earns a commission at no extra cost to you.
 
-- [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB): a server for Jellyfin and a WhisperSubs worker, 20% off your first plan with the code `ZETQINFOOMAB`.
-- [Railway](https://railway.com?referralCode=QfZlHJ): run the worker container as a managed service, with $20 of starter credit.
+- [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB): a server for Jellyfin and a WhisperSubs worker, up to 20% off your first plan of 12 months or more with the code `ZETQINFOOMAB`.
+- [Railway](https://railway.com?referralCode=QfZlHJ): run the worker container as a managed service, with $20 of credit once you upgrade to a paid plan.
 - [Vast.ai](https://cloud.vast.ai/?ref_id=452772): rent a GPU by the hour for a fast remote Whisper worker.
 - [RapidSeedbox](https://members.rapidseedbox.com/aff.php?aff=2342): a managed seedbox that can run Jellyfin for you.
 

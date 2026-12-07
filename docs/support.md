@@ -10,8 +10,8 @@ commission at no extra cost to you.
 
 | Provider | Good for | What you get |
 |---|---|---|
-| [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB) | a VPS for Jellyfin with WhisperSubs, or for a [remote worker](remote-workers.md) | 20% off your first plan with the code `ZETQINFOOMAB` |
-| [Railway](https://railway.com?referralCode=QfZlHJ) | running the worker container as a managed service, no server to look after | $20 of starter credit |
+| [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB) | a VPS for Jellyfin with WhisperSubs, or for a [remote worker](remote-workers.md) | up to 20% off your first plan of 12 months or more, with the code `ZETQINFOOMAB` |
+| [Railway](https://railway.com?referralCode=QfZlHJ) | running the worker container as a managed service, no server to look after | $20 of credit once you upgrade to a paid plan |
 | [Vast.ai](https://cloud.vast.ai/?ref_id=452772) | renting a GPU by the hour for a fast remote Whisper worker, for example to work through a large library once | the normal prices |
 | [RapidSeedbox](https://members.rapidseedbox.com/aff.php?aff=2342) | a managed seedbox that can run Jellyfin for you | the normal plans |
 
