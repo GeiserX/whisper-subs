@@ -74,16 +74,15 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 
 ## Support this project
 
-**Disclosure.** The hosting links below are affiliate links: if you sign up through them, the maintainer earns a commission at no extra cost to you.
+Some links below are referral links — using them supports this project at no extra cost to you.
 
-- [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB): a server for Jellyfin and a WhisperSubs worker, up to 20% off your first plan of 12 months or more with the code `ZETQINFOOMAB`.
-- [Railway](https://railway.com?referralCode=QfZlHJ): run the worker container as a managed service, with $20 of credit once you upgrade to a paid plan.
+- [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB): a server for Jellyfin and a WhisperSubs worker, up to 20% off your first 12+ month plan with the code `ZETQINFOOMAB`.
+- [Railway](https://railway.com?referralCode=QfZlHJ): run the worker container as a managed service, with $20 credit when you upgrade to a paid plan.
 - [Vast.ai](https://cloud.vast.ai/?ref_id=452772): rent a GPU by the hour for a fast remote Whisper worker.
-- [RapidSeedbox](https://members.rapidseedbox.com/aff.php?aff=2342): a managed seedbox that can run Jellyfin for you.
 
 [CashPilot](https://github.com/GeiserX/CashPilot) is a self-hosted dashboard that runs passive-income apps on hardware you already have. What it earns depends on your country, ISP and hardware. Its sign-up links are referral links that also support these projects. Every offer is on [geiserx.github.io/referrals](https://geiserx.github.io/referrals/), and the [support page](https://geiserx.github.io/whisper-subs/support/) has the details.
 
-A star on GitHub helps other people find the project. You can also back the work on [GitHub Sponsors](https://github.com/sponsors/geiserx), [Patreon](https://www.patreon.com/geiser) or [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).
+A star on GitHub helps other people find the project. You can also back the work on [GitHub Sponsors](https://github.com/sponsors/geiserx) or [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).
 
 ## License
 
