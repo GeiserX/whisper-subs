@@ -78,6 +78,7 @@ If you are clearing a large subtitle backlog or hosting Jellyfin, these tools an
 
 - **[Vast.ai](https://cloud.vast.ai/?ref_id=452772)** — hourly GPUs for fast batch transcription with a remote Whisper worker.
 - **[Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB)** — a server for Jellyfin and a WhisperSubs worker; **up to 20% off** your first 12+ month plan (code `ZETQINFOOMAB`).
+- **[Unraid](https://unraid.net/pricing?via=b4de8c)** — NAS and Docker/VM OS to run Jellyfin and a WhisperSubs worker on your own homelab server; [Platform-specific installs](https://geiserx.github.io/whisper-subs/install-topologies/#unraid) covers the Unraid setup.
 - **[CashPilot](https://github.com/GeiserX/CashPilot)** — another project by the same author: a self-hosted dashboard that puts idle homelab hardware to work.
 - More tools and discounts across GeiserX projects: **[geiserx.github.io/referrals](https://geiserx.github.io/referrals/)**, and the [Tools & Discounts page](https://geiserx.github.io/whisper-subs/tools/) has the details.
 

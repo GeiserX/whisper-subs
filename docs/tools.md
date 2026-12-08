@@ -8,6 +8,7 @@ Tools and discounts that pair well with WhisperSubs — from renting a GPU to cl
 |---|---|---|
 | [Vast.ai](https://cloud.vast.ai/?ref_id=452772) | Hourly GPUs for a fast [remote Whisper worker](remote-workers.md), for example to work through a large library once | Marketplace prices, billed by the hour |
 | [Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB) | A server for Jellyfin with WhisperSubs, or for a CPU [remote worker](remote-workers.md) | **Up to 20% off** your first 12+ month plan (code `ZETQINFOOMAB`) |
+| [Unraid](https://unraid.net/pricing?via=b4de8c) | NAS and Docker/VM OS to run Jellyfin and a WhisperSubs worker on your own homelab server; [Platform-specific installs](install-topologies.md#unraid) covers the Unraid setup | — |
 
 A CPU-only VPS transcribes slowly with the larger models. For a big backlog, a GPU worker or a hosted provider (see [Remote workers](remote-workers.md)) finishes much sooner.
 
