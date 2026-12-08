@@ -46,7 +46,7 @@ nav = [
       { "Features in detail" = "features.md" },
       { "API and internals" = "api-and-internals.md" },
     ] },
-  { "Tools & Discounts" = "tools.md" },
+  { "Useful tools & discounts" = "tools.md" },
 ]
 
 [project.validation]
