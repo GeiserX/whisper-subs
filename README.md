@@ -72,6 +72,18 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 - [quality-gate-encoder](https://github.com/GeiserX/quality-gate-encoder) (formerly jellyfin-encoder): automatic 720p HEVC, H.264 or AV1 copies with hardware acceleration
 - [jellyfin-telegram-channel-sync](https://github.com/GeiserX/jellyfin-telegram-channel-sync): sync Jellyfin access with Telegram channel membership
 
+## Useful tools & discounts
+
+If you are clearing a large subtitle backlog or hosting Jellyfin, these tools and discounts pair well with WhisperSubs:
+
+- **[Vast.ai](https://cloud.vast.ai/?ref_id=452772)** — hourly GPUs for fast batch transcription with a remote Whisper worker.
+- **[Hostinger VPS](https://www.hostinger.com/vps-hosting?REFERRALCODE=ZETQINFOOMAB)** — a server for Jellyfin and a WhisperSubs worker; **up to 20% off** your first 12+ month plan (code `ZETQINFOOMAB`).
+- **[Unraid](https://unraid.net/pricing?via=b4de8c)** — NAS and Docker/VM OS to run Jellyfin and a WhisperSubs worker on your own homelab server; [Platform-specific installs](https://geiserx.github.io/whisper-subs/install-topologies/#unraid) covers the Unraid setup.
+- **[CashPilot](https://github.com/GeiserX/CashPilot)** — another project by the same author: a self-hosted dashboard that puts idle homelab hardware to work.
+- More tools and discounts across GeiserX projects: **[geiserx.github.io/referrals](https://geiserx.github.io/referrals/)**, and the [Tools & Discounts page](https://geiserx.github.io/whisper-subs/tools/) has the details.
+
+<sub>Some links above may be affiliate links — if you use them, the author may earn a small commission at no extra cost to you, which helps keep WhisperSubs maintained. Direct support: [GitHub Sponsors](https://github.com/sponsors/geiserx) · [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).</sub>
+
 ## License
 
 [GPL-3.0-or-later](LICENSE). Supported by yskaa001.

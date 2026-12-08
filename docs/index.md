@@ -111,6 +111,10 @@ hide:
 - What is planned: the [roadmap on GitHub](https://github.com/GeiserX/whisper-subs/blob/main/ROADMAP.md). What changed: the [releases](https://github.com/GeiserX/whisper-subs/releases).
 - The plugin catalog URL for Jellyfin is `https://geiserx.github.io/whisper-subs/manifest.json`.
 
+## Useful tools & discounts
+
+Looking for hourly GPUs to clear a large subtitle backlog, or a server for Jellyfin and a Whisper worker? See [Tools & Discounts](tools.md).
+
 ## License
 
 WhisperSubs is free software under the [GPL-3.0-or-later](https://github.com/GeiserX/whisper-subs/blob/main/LICENSE) license. It runs [whisper.cpp](https://github.com/ggerganov/whisper.cpp).
