@@ -74,16 +74,18 @@ namespace WhisperSubs.Controller
                 if (secondaries.Count > 0)
                 {
                     var descriptorCache = new Dictionary<Guid, VersionDescriptor>();
+                    // Only resolve primaries that are themselves part of this container expansion so a
+                    // container request never drops an alternate whose primary is outside the container.
                     var plan = MediaVersionGrouping.BuildDeduplicationPlan(
                         secondaries,
                         primaryId =>
                         {
                             if (!descriptorCache.TryGetValue(primaryId, out var desc))
                             {
-                                var pv = videosById.TryGetValue(primaryId, out var local)
-                                    ? local
-                                    : libraryManager.GetItemById(primaryId) as Video;
-                                if (pv == null || string.IsNullOrEmpty(pv.Path)) return null;
+                                if (!videosById.TryGetValue(primaryId, out var pv) || string.IsNullOrEmpty(pv.Path))
+                                {
+                                    return null;
+                                }
                                 desc = SubtitleManager.BuildVersionDescriptor(pv);
                                 descriptorCache[primaryId] = desc;
                             }

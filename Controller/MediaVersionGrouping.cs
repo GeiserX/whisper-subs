@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace WhisperSubs.Controller
 {
@@ -59,11 +60,18 @@ namespace WhisperSubs.Controller
         internal const double DefaultMaxRuntimeDiffSeconds = 2.0;
 
         /// <summary>
-        /// Multi-word and single-word cut/edition markers normalized to canonical tokens.
-        /// Order matters: multi-word phrases are checked before single words, though all tokens are
-        /// matched on normalized whitespace boundaries. Quality/encode tags (720p, 1080p, 4K, HDR,
-        /// Remastered, BluRay, WEB-DL) are intentionally excluded so different encodes of the same
-        /// cut produce identical edition sets.
+        /// Platform-appropriate path comparison: case-insensitive on Windows and macOS, case-sensitive
+        /// on Linux so distinct paths like <c>/m/Movie.mkv</c> and <c>/m/movie.mkv</c> are not conflated.
+        /// </summary>
+        internal static StringComparison DefaultPathComparison
+            => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+        /// <summary>
+        /// Known cut/edition phrases normalized to canonical tokens. Quality/encode tags (720p,
+        /// 1080p, 4K, HDR, Remastered, BluRay, WEB-DL) are intentionally excluded so different
+        /// encodes of the same cut produce identical edition sets.
         /// </summary>
         private static readonly (string Phrase, string CanonicalToken)[] EditionPatterns =
         {
@@ -86,12 +94,52 @@ namespace WhisperSubs.Controller
             ("assembly cut", "assembly-cut"),
             ("alternate cut", "alternate-cut"),
             ("alternate ending", "alternate-cut"),
+            ("international cut", "international-cut"),
+            ("international version", "international-cut"),
+            ("international edition", "international-cut"),
+            ("tv cut", "tv-cut"),
+            ("tv version", "tv-cut"),
+            ("broadcast cut", "tv-cut"),
+            ("rough cut", "rough-cut"),
+            ("restored cut", "restored-cut"),
+            ("hybrid cut", "hybrid-cut"),
+            ("chronological cut", "chronological-cut"),
+            ("chronological", "chronological-cut"),
+            ("fan edit", "fan-edit"),
+            ("fanedit", "fan-edit"),
+            ("despecialized", "despecialized"),
+            ("recut", "recut"),
+            ("supercut", "supercut"),
             ("unrated", "unrated"),
             ("uncut", "uncut"),
             ("uncensored", "uncensored"),
+            ("censored", "censored"),
             ("redux", "redux"),
             ("workprint", "workprint"),
+            ("collector s edition", "collectors-edition"),
+            ("collectors edition", "collectors-edition"),
+            ("anniversary edition", "anniversary-edition"),
         };
+
+        /// <summary>
+        /// Extracts explicit Plex/Jellyfin/Radarr edition tags such as <c>{edition-Fan Edit}</c>
+        /// or <c>[edition-Filmmaker's Cut]</c> so arbitrary custom edition labels are caught even
+        /// when not in <see cref="EditionPatterns"/>.
+        /// </summary>
+        private static readonly Regex ExplicitEditionTagRegex = new(
+            @"[\{\[]\s*edition[-:=]\s*(?<edition>[^\}\]]+?)\s*[\}\]]",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>
+        /// Catches unlisted <c>&lt;qualifier&gt; cut</c> or <c>&lt;qualifier&gt; edit</c> phrases
+        /// (such as <c>Filmmaker's Cut</c>, <c>Snyder Cut</c>, <c>Custom Edit</c>) on normalized
+        /// whitespace-delimited tokens.
+        /// </summary>
+        private static readonly Regex GenericCutOrEditRegex = new(
+            @"(?:^|\s)(?<qual>[a-z][a-z0-9]{1,24})(?:\s+s)?\s+(?<kind>cut|edit)(?=\s|$)",
+            RegexOptions.Compiled);
+
+        private const string LanguageTokenPattern = @"(?<lang>[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?|auto)";
 
         /// <summary>
         /// Parses Jellyfin's <c>Video.PrimaryVersionId</c> string into a non-empty <see cref="Guid"/>,
@@ -134,7 +182,8 @@ namespace WhisperSubs.Controller
 
         /// <summary>
         /// Extracts canonical cut/edition markers (such as <c>directors-cut</c>, <c>extended</c>,
-        /// <c>theatrical</c>, <c>unrated</c>) from a media file's name without extension.
+        /// <c>theatrical</c>, <c>unrated</c>, <c>{edition-...}</c>, or unlisted <c>&lt;name&gt; cut</c>
+        /// / <c>&lt;name&gt; edit</c> phrases) from a media file's name without extension.
         /// Encode/resolution tags (720p, 1080p, HDR, BluRay, etc.) are ignored.
         /// </summary>
         internal static HashSet<string> ExtractEditionMarkers(string? path)
@@ -151,6 +200,15 @@ namespace WhisperSubs.Controller
                 return markers;
             }
 
+            foreach (Match tagMatch in ExplicitEditionTagRegex.Matches(stem))
+            {
+                var normTag = NormalizeForTokenMatch(tagMatch.Groups["edition"].Value);
+                if (!string.IsNullOrEmpty(normTag))
+                {
+                    markers.Add("edition:" + normTag);
+                }
+            }
+
             var normalized = NormalizeForTokenMatch(stem);
             if (normalized.Length == 0)
             {
@@ -159,19 +217,54 @@ namespace WhisperSubs.Controller
 
             // Pad with single spaces so word-boundary checks are simple substring matches.
             var padded = " " + normalized + " ";
+            var matchedKnownCutPhrase = false;
             foreach (var (phrase, token) in EditionPatterns)
             {
                 if (padded.Contains(" " + phrase + " ", StringComparison.Ordinal))
                 {
                     markers.Add(token);
+                    if (phrase.EndsWith(" cut", StringComparison.Ordinal)
+                        || phrase.EndsWith(" edit", StringComparison.Ordinal))
+                    {
+                        matchedKnownCutPhrase = true;
+                    }
                 }
+            }
+
+            // Also capture unlisted "<qualifier> cut" / "<qualifier> edit" labels (e.g. "Filmmaker's Cut",
+            // "Snyder Cut", "Custom Edit") so arbitrary cut variants are not collapsed as identical.
+            // Skip known phrases already normalized above so "Director's Cut" and "Directors Cut" keep
+            // the same canonical marker set.
+            foreach (Match cutMatch in GenericCutOrEditRegex.Matches(normalized))
+            {
+                var qual = cutMatch.Groups["qual"].Value;
+                var kind = cutMatch.Groups["kind"].Value;
+                if (matchedKnownCutPhrase && IsKnownCutQualifier(qual, kind))
+                {
+                    continue;
+                }
+
+                markers.Add($"{kind}:{qual}");
             }
 
             return markers;
         }
 
+        private static bool IsKnownCutQualifier(string qual, string kind)
+        {
+            if (kind == "edit")
+            {
+                return qual == "fan";
+            }
+
+            return qual is "director" or "directors" or "extended" or "theatrical" or "final"
+                or "ultimate" or "producer" or "producers" or "assembly" or "alternate"
+                or "international" or "tv" or "broadcast" or "rough" or "restored"
+                or "hybrid" or "chronological";
+        }
+
         /// <summary>
-        /// Replaces non-alphanumeric separators with single spaces and lowercases ASCII characters
+        /// Replaces non-alphanumeric separators with single spaces and lowercases characters
         /// so punctuation variants (<c>Director's.Cut</c>, <c>Director_s_Cut</c>, <c>(Extended)</c>)
         /// normalize identically.
         /// </summary>
@@ -209,7 +302,8 @@ namespace WhisperSubs.Controller
         internal static (bool SameCut, string Reason) IsSameCut(
             VersionDescriptor? primary,
             VersionDescriptor? alternate,
-            double maxRuntimeDiffSeconds = DefaultMaxRuntimeDiffSeconds)
+            double maxRuntimeDiffSeconds = DefaultMaxRuntimeDiffSeconds,
+            StringComparison? pathComparison = null)
         {
             if (primary == null || alternate == null)
             {
@@ -226,7 +320,8 @@ namespace WhisperSubs.Controller
                 return (false, "missing path");
             }
 
-            if (string.Equals(primary.Path, alternate.Path, StringComparison.OrdinalIgnoreCase))
+            var comparison = pathComparison ?? DefaultPathComparison;
+            if (string.Equals(primary.Path, alternate.Path, comparison))
             {
                 return (false, "same path");
             }
@@ -264,13 +359,16 @@ namespace WhisperSubs.Controller
         /// <summary>
         /// Builds a deduplication plan across a batch of candidate video versions. Any secondary
         /// version (<see cref="VersionDescriptor.PrimaryVersionId"/> set) whose primary can be
-        /// resolved via <paramref name="resolvePrimary"/> and matches <see cref="IsSameCut"/> is
-        /// marked to be skipped from transcription and mirrored from its primary instead.
+        /// resolved via <paramref name="resolvePrimary"/>, matches <see cref="IsSameCut"/>, and
+        /// passes <paramref name="canPrimarySupplySubtitles"/> (when supplied) is marked to be
+        /// skipped from transcription and mirrored from its primary instead.
         /// </summary>
         internal static VersionDeduplicationPlan BuildDeduplicationPlan(
             IEnumerable<VersionDescriptor> candidates,
             Func<Guid, VersionDescriptor?> resolvePrimary,
-            double maxRuntimeDiffSeconds = DefaultMaxRuntimeDiffSeconds)
+            double maxRuntimeDiffSeconds = DefaultMaxRuntimeDiffSeconds,
+            Func<Guid, bool>? canPrimarySupplySubtitles = null,
+            StringComparison? pathComparison = null)
         {
             var skippedToPrimary = new Dictionary<Guid, Guid>();
             var byPrimary = new Dictionary<Guid, List<Guid>>();
@@ -294,7 +392,12 @@ namespace WhisperSubs.Controller
                     continue;
                 }
 
-                var (sameCut, _) = IsSameCut(primary, candidate, maxRuntimeDiffSeconds);
+                if (canPrimarySupplySubtitles != null && !canPrimarySupplySubtitles(primary.Id))
+                {
+                    continue;
+                }
+
+                var (sameCut, _) = IsSameCut(primary, candidate, maxRuntimeDiffSeconds, pathComparison);
                 if (!sameCut)
                 {
                     continue;
@@ -319,16 +422,77 @@ namespace WhisperSubs.Controller
         }
 
         /// <summary>
+        /// Directory glob pattern for discovering a primary video's plugin-owned <c>.srt</c>
+        /// sidecars. Uses the fast prefix pattern (<c>{primaryBase}.*.srt</c>) when the active
+        /// filename template starts with <c>{name}</c>, and widens to <c>*{primaryBase}*.srt</c>
+        /// when another token precedes <c>{name}</c> (for example <c>{lang}.{name}.{label}{.type}</c>).
+        /// </summary>
+        internal static string SourceSubtitleSearchPattern(string primaryBaseName, string? template)
+        {
+            var effective = SubtitleNaming.EffectiveTemplate(template);
+            return effective.StartsWith("{name}", StringComparison.Ordinal)
+                ? primaryBaseName + ".*.srt"
+                : "*" + primaryBaseName + "*.srt";
+        }
+
+        /// <summary>
+        /// True when <paramref name="subtitlePath"/> is a plugin-owned <c>.srt</c> sidecar belonging
+        /// specifically to <paramref name="primaryMediaPath"/> (under the active template, default
+        /// template, or legacy naming), excluding sidecars of sibling/alternate files.
+        /// </summary>
+        internal static bool IsPrimaryOwnedSubtitle(
+            string primaryMediaPath,
+            string subtitlePath,
+            string label,
+            string? template = null)
+        {
+            if (string.IsNullOrWhiteSpace(primaryMediaPath) || string.IsNullOrWhiteSpace(subtitlePath))
+            {
+                return false;
+            }
+
+            var subFileName = Path.GetFileName(subtitlePath);
+            if (!string.Equals(Path.GetExtension(subFileName), ".srt", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (!SubtitleNaming.IsPluginOwnedSubtitle(subFileName, label))
+            {
+                return false;
+            }
+
+            var primaryBase = Path.GetFileNameWithoutExtension(primaryMediaPath);
+            if (string.IsNullOrEmpty(primaryBase))
+            {
+                return false;
+            }
+
+            var effectiveTemplate = SubtitleNaming.EffectiveTemplate(template);
+            return TryMatchTemplateSubtitle(subFileName, primaryBase, effectiveTemplate, label, out _, out _)
+                || (!string.Equals(effectiveTemplate, SubtitleNaming.DefaultTemplate, StringComparison.Ordinal)
+                    && TryMatchTemplateSubtitle(subFileName, primaryBase, SubtitleNaming.DefaultTemplate, label, out _, out _))
+                || TryMatchLegacySubtitle(subFileName, primaryBase, out _);
+        }
+
+        /// <summary>
         /// Computes the media-adjacent mirrored subtitle path for <paramref name="alternateMediaPath"/>
         /// corresponding to <paramref name="primarySubtitlePath"/> on <paramref name="primaryMediaPath"/>.
-        /// Returns <c>null</c> if the source is not a plugin-owned <c>.srt</c> sidecar belonging to
-        /// <paramref name="primaryMediaPath"/>, or if the destination would resolve to the same path.
+        /// Matches strictly against the active <see cref="SubtitleNaming"/> template (plus the default
+        /// template and legacy <c>.generated.</c>/<c>.translated.</c> formats) so an alternate's own
+        /// sidecar (e.g. <c>Movie.720p.en.WhisperSubs.srt</c> when the primary is <c>Movie.mkv</c>)
+        /// is never mistaken for a primary sidecar, and custom templates where <c>{name}</c> is not
+        /// first (e.g. <c>{lang}.{name}.{label}{.type}</c>) remap cleanly.
+        /// Returns <c>null</c> when the source does not belong to <paramref name="primaryMediaPath"/>
+        /// or when the destination resolves to the same path.
         /// </summary>
         internal static string? BuildMirroredSubtitlePath(
             string primaryMediaPath,
             string primarySubtitlePath,
             string alternateMediaPath,
-            string label)
+            string label,
+            string? template = null,
+            StringComparison? pathComparison = null)
         {
             if (string.IsNullOrWhiteSpace(primaryMediaPath)
                 || string.IsNullOrWhiteSpace(primarySubtitlePath)
@@ -355,20 +519,36 @@ namespace WhisperSubs.Controller
                 return null;
             }
 
-            // Require "<primaryBase>." prefix so a sibling film sharing a prefix (e.g. "Movie" vs
-            // "Movie 2") never gets matched as a sidecar of the wrong video.
-            var prefix = primaryBase + ".";
-            if (!subFileName.StartsWith(prefix, StringComparison.Ordinal)
-                && !subFileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            var effectiveTemplate = SubtitleNaming.EffectiveTemplate(template);
+            string? mirroredPath = null;
+
+            // 1. Match against the active configured filename template.
+            if (TryMatchTemplateSubtitle(subFileName, primaryBase, effectiveTemplate, label, out var lang, out var type))
+            {
+                mirroredPath = SubtitleNaming.BuildMediaAdjacentPath(
+                    alternateMediaPath, effectiveTemplate, lang, label, type, ".srt");
+            }
+            // 2. If the user changed templates after earlier runs, still recognise default-template files.
+            else if (!string.Equals(effectiveTemplate, SubtitleNaming.DefaultTemplate, StringComparison.Ordinal)
+                && TryMatchTemplateSubtitle(subFileName, primaryBase, SubtitleNaming.DefaultTemplate, label, out lang, out type))
+            {
+                mirroredPath = SubtitleNaming.BuildMediaAdjacentPath(
+                    alternateMediaPath, SubtitleNaming.DefaultTemplate, lang, label, type, ".srt");
+            }
+            // 3. Recognise legacy ".generated." / ".forced.generated." / ".translated." sidecars.
+            else if (TryMatchLegacySubtitle(subFileName, primaryBase, out var legacySuffix))
+            {
+                var alternateDir = Path.GetDirectoryName(alternateMediaPath) ?? string.Empty;
+                mirroredPath = Path.Combine(alternateDir, alternateBase + legacySuffix);
+            }
+
+            if (string.IsNullOrEmpty(mirroredPath))
             {
                 return null;
             }
 
-            var suffix = subFileName.Substring(primaryBase.Length);
-            var alternateDir = Path.GetDirectoryName(alternateMediaPath) ?? string.Empty;
-            var mirroredPath = Path.Combine(alternateDir, alternateBase + suffix);
-
-            if (string.Equals(primarySubtitlePath, mirroredPath, StringComparison.OrdinalIgnoreCase))
+            var comparison = pathComparison ?? DefaultPathComparison;
+            if (string.Equals(primarySubtitlePath, mirroredPath, comparison))
             {
                 return null;
             }
@@ -377,10 +557,117 @@ namespace WhisperSubs.Controller
         }
 
         /// <summary>
-        /// True when <paramref name="targetExists"/> is false or the source subtitle differs in size
-        /// or has a strictly newer last-write timestamp than the existing mirrored copy — so fresh
-        /// generations and resumed/updated subtitles propagate cleanly while unchanged copies cost
-        /// zero disk writes.
+        /// Matches <paramref name="subFileName"/> against <paramref name="template"/> anchored to
+        /// <paramref name="primaryBase"/> and <paramref name="label"/>, extracting the language and
+        /// optional type (<c>"forced"</c> / <c>"translated"</c> / <c>""</c>).
+        /// </summary>
+        private static bool TryMatchTemplateSubtitle(
+            string subFileName,
+            string primaryBase,
+            string template,
+            string label,
+            out string lang,
+            out string type)
+        {
+            lang = string.Empty;
+            type = string.Empty;
+
+            if (string.IsNullOrEmpty(label))
+            {
+                return false;
+            }
+
+            var pattern = BuildTemplateMatchPattern(template, primaryBase, label);
+            var match = Regex.Match(subFileName, pattern, RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return false;
+            }
+
+            lang = match.Groups["lang"].Value;
+            type = match.Groups["type"].Success ? match.Groups["type"].Value.ToLowerInvariant() : string.Empty;
+            return !string.IsNullOrEmpty(lang);
+        }
+
+        private static string BuildTemplateMatchPattern(string template, string primaryBase, string label)
+        {
+            // Scan the template left-to-right so literal characters are Regex.Escaped without
+            // placeholder collisions. Bare {type} surrounded by dots handles the ".." -> "."
+            // collapse performed by SubtitleNaming.BuildBaseName when type is empty.
+            var sb = new StringBuilder("^");
+            var i = 0;
+            while (i < template.Length)
+            {
+                if (template.AsSpan(i).StartsWith("{name}", StringComparison.Ordinal))
+                {
+                    sb.Append(Regex.Escape(primaryBase));
+                    i += 6;
+                }
+                else if (template.AsSpan(i).StartsWith("{lang}", StringComparison.Ordinal))
+                {
+                    sb.Append(LanguageTokenPattern);
+                    i += 6;
+                }
+                else if (template.AsSpan(i).StartsWith("{label}", StringComparison.Ordinal))
+                {
+                    sb.Append(Regex.Escape(label));
+                    i += 7;
+                }
+                else if (template.AsSpan(i).StartsWith("{.type}", StringComparison.Ordinal))
+                {
+                    sb.Append(@"(?:\.(?<type>forced|translated))?");
+                    i += 7;
+                }
+                else if (template.AsSpan(i).StartsWith(".{type}.", StringComparison.Ordinal))
+                {
+                    sb.Append(@"(?:\.(?<type>forced|translated))?\.");
+                    i += 8;
+                }
+                else if (template.AsSpan(i).StartsWith("{type}.", StringComparison.Ordinal))
+                {
+                    sb.Append(@"(?:(?<type>forced|translated)\.)?");
+                    i += 7;
+                }
+                else if (template.AsSpan(i).StartsWith(".{type}", StringComparison.Ordinal))
+                {
+                    sb.Append(@"(?:\.(?<type>forced|translated))?");
+                    i += 7;
+                }
+                else if (template.AsSpan(i).StartsWith("{type}", StringComparison.Ordinal))
+                {
+                    sb.Append(@"(?<type>forced|translated)?");
+                    i += 6;
+                }
+                else
+                {
+                    sb.Append(Regex.Escape(template[i].ToString()));
+                    i++;
+                }
+            }
+
+            sb.Append(@"\.srt$");
+            return sb.ToString();
+        }
+
+        private static bool TryMatchLegacySubtitle(string subFileName, string primaryBase, out string suffix)
+        {
+            suffix = string.Empty;
+            var pattern = "^" + Regex.Escape(primaryBase)
+                + @"(?<suffix>\." + LanguageTokenPattern + @"\.(?:forced\.generated|generated|translated)\.srt)$";
+            var match = Regex.Match(subFileName, pattern, RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return false;
+            }
+
+            suffix = match.Groups["suffix"].Value;
+            return true;
+        }
+
+        /// <summary>
+        /// True when <paramref name="targetExists"/> is false, or when the source subtitle is newer
+        /// than the target, or shares the same timestamp with a different byte length. A strictly
+        /// newer target is preserved so an older primary copy cannot clobber a fresher alternate.
         /// </summary>
         internal static bool NeedsMirrorWrite(
             long sourceLength,
@@ -394,7 +681,12 @@ namespace WhisperSubs.Controller
                 return true;
             }
 
-            return sourceLength != targetLength || sourceLastWriteUtc > targetLastWriteUtc;
+            if (sourceLastWriteUtc > targetLastWriteUtc)
+            {
+                return true;
+            }
+
+            return sourceLastWriteUtc == targetLastWriteUtc && sourceLength != targetLength;
         }
     }
 }

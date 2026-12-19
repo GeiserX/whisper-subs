@@ -248,13 +248,33 @@ namespace WhisperSubs.ScheduledTasks
 
                 if (secondaryCandidates.Count > 0)
                 {
+                    var queuedItemIds = new HashSet<Guid>(allItems.Select(a => a.Item.Id));
+                    var primaryHasMirrorableCache = new Dictionary<Guid, bool>();
+                    bool CanPrimarySupplySubtitles(Guid primaryId)
+                    {
+                        if (queuedItemIds.Contains(primaryId))
+                        {
+                            return true;
+                        }
+
+                        if (!primaryHasMirrorableCache.TryGetValue(primaryId, out var hasSubs))
+                        {
+                            hasSubs = videosById.TryGetValue(primaryId, out var pv)
+                                && manager.HasMirrorableSubtitles(pv);
+                            primaryHasMirrorableCache[primaryId] = hasSubs;
+                        }
+
+                        return hasSubs;
+                    }
+
                     var dedupPlan = MediaVersionGrouping.BuildDeduplicationPlan(
                         secondaryCandidates,
                         primaryId =>
                         {
                             var pv = ResolvePrimaryVideo(primaryId);
                             return pv != null ? GetDescriptor(pv) : null;
-                        });
+                        },
+                        canPrimarySupplySubtitles: CanPrimarySupplySubtitles);
 
                     if (dedupPlan.SkippedAlternateToPrimaryId.Count > 0)
                     {

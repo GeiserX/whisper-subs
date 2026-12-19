@@ -26,6 +26,7 @@ namespace WhisperSubs.Controller
         private readonly ILibraryManager _libraryManager;
         private readonly ILogger<SubtitleManager> _logger;
         private static readonly SemaphoreSlim VocalSeparationGate = new(1, 1);
+        private static readonly SemaphoreSlim MirrorGate = new(1, 1);
 
         public SubtitleManager(ILibraryManager libraryManager, ILogger<SubtitleManager> logger)
         {
@@ -393,15 +394,17 @@ namespace WhisperSubs.Controller
             if (result.Outcome == GenerationOutcome.Succeeded)
             {
                 QueueMetadataRefresh(item);
-
-                if (Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false && item is Video primaryVideo)
-                {
-                    await MirrorSubtitlesToSameCutAlternatesAsync(primaryVideo, cancellationToken);
-                }
             }
             else
             {
                 _logger.LogInformation("Translate job for {ItemName} into {Target} made nothing: the subtitle is already there or not needed", item.Name, target);
+            }
+
+            // Mirror after both generation and a non-failing skip: if the primary already owned the
+            // requested translation, a newly added same-cut alternate still receives a copy.
+            if (Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false && item is Video primaryVideo)
+            {
+                await MirrorSubtitlesToSameCutAlternatesAsync(primaryVideo, cancellationToken);
             }
         }
 
@@ -2187,103 +2190,145 @@ namespace WhisperSubs.Controller
         }
 
         /// <summary>
-        /// Copies any missing or updated plugin-owned <c>.srt</c> sidecars from
-        /// <paramref name="primary"/> to <paramref name="alternate"/> and queues a metadata refresh
-        /// on <paramref name="alternate"/> when at least one file was written.
+        /// True when <paramref name="primary"/> already has at least one plugin-owned <c>.srt</c>
+        /// sidecar on disk that can be mirrored to a same-cut alternate. Used by the sweep so an
+        /// alternate is not skipped when its primary was excluded only because of embedded subtitles.
         /// </summary>
-        [ExcludeFromCodeCoverage(Justification = "Filesystem sidecar copy and Jellyfin metadata refresh")]
-        internal Task<int> MirrorSubtitlesToAlternateAsync(Video primary, Video alternate, CancellationToken cancellationToken)
+        [ExcludeFromCodeCoverage(Justification = "Filesystem enumeration over Jellyfin item paths")]
+        internal bool HasMirrorableSubtitles(Video primary)
         {
-            if (primary == null || alternate == null
-                || string.IsNullOrEmpty(primary.Path) || string.IsNullOrEmpty(alternate.Path))
+            if (primary == null || string.IsNullOrEmpty(primary.Path))
             {
-                return Task.FromResult(0);
+                return false;
             }
 
             var primaryDir = Path.GetDirectoryName(primary.Path);
             var primaryBase = Path.GetFileNameWithoutExtension(primary.Path);
             if (string.IsNullOrEmpty(primaryDir) || string.IsNullOrEmpty(primaryBase))
             {
-                return Task.FromResult(0);
+                return false;
             }
 
-            var label = Plugin.Instance?.Configuration?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
-            var primarySubs = FindGeneratedFiles(primary, primaryDir, primaryBase + ".*.srt")
-                .Where(f => SubtitleNaming.IsPluginOwnedSubtitle(Path.GetFileName(f), label))
-                .ToList();
+            var config = Plugin.Instance?.Configuration;
+            var label = config?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
+            var template = SubtitleNaming.EffectiveTemplate(config?.SubtitleFilenameTemplate);
+            var searchPattern = MediaVersionGrouping.SourceSubtitleSearchPattern(primaryBase, template);
 
-            if (primarySubs.Count == 0)
+            return FindGeneratedFiles(primary, primaryDir, searchPattern)
+                .Any(f => MediaVersionGrouping.IsPrimaryOwnedSubtitle(primary.Path, f, label, template));
+        }
+
+        /// <summary>
+        /// Copies any missing or updated plugin-owned <c>.srt</c> sidecars from
+        /// <paramref name="primary"/> to <paramref name="alternate"/> and queues a metadata refresh
+        /// on <paramref name="alternate"/> when at least one file was written. Serialized through
+        /// <see cref="MirrorGate"/> so concurrent sweep and job mirrors never race a stale copy over
+        /// a newer commit.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Filesystem sidecar copy and Jellyfin metadata refresh")]
+        internal async Task<int> MirrorSubtitlesToAlternateAsync(Video primary, Video alternate, CancellationToken cancellationToken)
+        {
+            if (primary == null || alternate == null
+                || string.IsNullOrEmpty(primary.Path) || string.IsNullOrEmpty(alternate.Path))
             {
-                return Task.FromResult(0);
+                return 0;
             }
 
+            var primaryDir = Path.GetDirectoryName(primary.Path);
+            var primaryBase = Path.GetFileNameWithoutExtension(primary.Path);
+            if (string.IsNullOrEmpty(primaryDir) || string.IsNullOrEmpty(primaryBase))
+            {
+                return 0;
+            }
+
+            await MirrorGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             var copied = 0;
-            foreach (var sourcePath in primarySubs)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                var config = Plugin.Instance?.Configuration;
+                var label = config?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
+                var template = SubtitleNaming.EffectiveTemplate(config?.SubtitleFilenameTemplate);
+                var searchPattern = MediaVersionGrouping.SourceSubtitleSearchPattern(primaryBase, template);
+                var primarySubs = FindGeneratedFiles(primary, primaryDir, searchPattern)
+                    .Where(f => MediaVersionGrouping.IsPrimaryOwnedSubtitle(primary.Path, f, label, template))
+                    .ToList();
 
-                var mediaAdjacentTarget = MediaVersionGrouping.BuildMirroredSubtitlePath(
-                    primary.Path, sourcePath, alternate.Path, label);
-                if (string.IsNullOrEmpty(mediaAdjacentTarget))
+                if (primarySubs.Count == 0)
                 {
-                    continue;
+                    return 0;
                 }
 
-                var targetPath = ResolveSubtitleSavePath(alternate, mediaAdjacentTarget);
-                if (string.Equals(sourcePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                foreach (var sourcePath in primarySubs)
                 {
-                    continue;
-                }
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                try
-                {
-                    var srcInfo = new FileInfo(sourcePath);
-                    if (!srcInfo.Exists)
+                    var mediaAdjacentTarget = MediaVersionGrouping.BuildMirroredSubtitlePath(
+                        primary.Path, sourcePath, alternate.Path, label, template);
+                    if (string.IsNullOrEmpty(mediaAdjacentTarget))
                     {
                         continue;
                     }
 
-                    var dstInfo = new FileInfo(targetPath);
-                    if (!MediaVersionGrouping.NeedsMirrorWrite(
-                            srcInfo.Length, srcInfo.LastWriteTimeUtc,
-                            dstInfo.Exists, dstInfo.Exists ? dstInfo.Length : 0,
-                            dstInfo.Exists ? dstInfo.LastWriteTimeUtc : DateTime.MinValue))
+                    var targetPath = ResolveSubtitleSavePath(alternate, mediaAdjacentTarget);
+                    if (string.Equals(sourcePath, targetPath, MediaVersionGrouping.DefaultPathComparison))
                     {
                         continue;
                     }
 
-                    var tmp = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try
                     {
-                        File.Copy(sourcePath, tmp, overwrite: true);
-                        File.Move(tmp, targetPath, overwrite: true);
-                        try { File.SetLastWriteTimeUtc(targetPath, srcInfo.LastWriteTimeUtc); } catch { /* best-effort */ }
+                        var srcInfo = new FileInfo(sourcePath);
+                        if (!srcInfo.Exists)
+                        {
+                            continue;
+                        }
+
+                        var dstInfo = new FileInfo(targetPath);
+                        if (!MediaVersionGrouping.NeedsMirrorWrite(
+                                srcInfo.Length, srcInfo.LastWriteTimeUtc,
+                                dstInfo.Exists, dstInfo.Exists ? dstInfo.Length : 0,
+                                dstInfo.Exists ? dstInfo.LastWriteTimeUtc : DateTime.MinValue))
+                        {
+                            continue;
+                        }
+
+                        var tmp = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                        try
+                        {
+                            File.Copy(sourcePath, tmp, overwrite: true);
+                            File.Move(tmp, targetPath, overwrite: true);
+                            try { File.SetLastWriteTimeUtc(targetPath, srcInfo.LastWriteTimeUtc); } catch { /* best-effort */ }
+                        }
+                        catch
+                        {
+                            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort */ }
+                            throw;
+                        }
+
+                        copied++;
+                        _logger.LogInformation(
+                            "Mirrored subtitle {Source} to same-cut alternate {Target}",
+                            Path.GetFileName(sourcePath), targetPath);
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort */ }
-                        throw;
+                        _logger.LogWarning(
+                            ex, "Failed to mirror subtitle {Source} to same-cut alternate {Target}",
+                            sourcePath, targetPath);
                     }
-
-                    copied++;
-                    _logger.LogInformation(
-                        "Mirrored subtitle {Source} to same-cut alternate {Target}",
-                        Path.GetFileName(sourcePath), targetPath);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(
-                        ex, "Failed to mirror subtitle {Source} to same-cut alternate {Target}",
-                        sourcePath, targetPath);
                 }
             }
-
-            if (copied > 0)
+            finally
             {
-                QueueMetadataRefresh(alternate);
+                if (copied > 0)
+                {
+                    QueueMetadataRefresh(alternate);
+                }
+
+                MirrorGate.Release();
             }
 
-            return Task.FromResult(copied);
+            return copied;
         }
 
         [ExcludeFromCodeCoverage(Justification = "Reads Jellyfin Video alternate links via ILibraryManager")]

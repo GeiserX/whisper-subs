@@ -56,10 +56,17 @@ public class MediaVersionGroupingTests
     [InlineData("/media/Movie (2003) Ultimate Edition.mkv", new[] { "ultimate-cut" })]
     [InlineData("/media/Movie (2003) Workprint.mkv", new[] { "workprint" })]
     [InlineData("/media/Movie (2003) Uncensored.mkv", new[] { "uncensored" })]
+    [InlineData("/media/Movie (2003) Fan Edit.mkv", new[] { "fan-edit" })]
+    [InlineData("/media/Movie (2003) International Cut.mkv", new[] { "international-cut" })]
+    [InlineData("/media/Movie (2003) TV Cut.mkv", new[] { "tv-cut" })]
+    [InlineData("/media/Movie (2021) Filmmaker's Cut.mkv", new[] { "cut:filmmaker" })]
+    [InlineData("/media/Movie (2021) Snyder Cut.mkv", new[] { "cut:snyder" })]
+    [InlineData("/media/Movie (2021) Custom Edit.mkv", new[] { "edit:custom" })]
+    [InlineData("/media/Movie (2021) {edition-Restored Archive}.mkv", new[] { "edition:restored archive" })]
     [InlineData("", new string[0])]
     [InlineData(null, new string[0])]
     [InlineData("...", new string[0])]
-    public void ExtractEditionMarkers_RecognizesEditionsAndIgnoresEncodeTags(string? path, string[] expected)
+    public void ExtractEditionMarkers_RecognizesListedAndUnlistedEditionsAndIgnoresEncodeTags(string? path, string[] expected)
     {
         var markers = MediaVersionGrouping.ExtractEditionMarkers(path);
         Assert.Equal(expected.Length, markers.Count);
@@ -135,7 +142,7 @@ public class MediaVersionGroupingTests
     }
 
     [Fact]
-    public void IsSameCut_SameDurationButDifferentEditionTag_ReturnsFalse()
+    public void IsSameCut_SameDurationButDifferentEditionOrUnlistedCutLabel_ReturnsFalse()
     {
         var primaryId = Guid.NewGuid();
         var theatrical = new VersionDescriptor(
@@ -154,6 +161,15 @@ public class MediaVersionGroupingTests
         var (sameCut, reason) = MediaVersionGrouping.IsSameCut(theatrical, unrated);
         Assert.False(sameCut);
         Assert.Equal("edition markers differ", reason);
+
+        var plain = new VersionDescriptor(primaryId, "/media/Peliculas/Movie (2021).mkv", null, TwoHoursTicks, new[] { "en" });
+        var fanEdit = new VersionDescriptor(Guid.NewGuid(), "/media/Peliculas/Movie (2021) Fan Edit.mkv", primaryId, TwoHoursTicks, new[] { "en" });
+        var filmmakerCut = new VersionDescriptor(Guid.NewGuid(), "/media/Peliculas/Movie (2021) Filmmaker's Cut.mkv", primaryId, TwoHoursTicks, new[] { "en" });
+        var customTag = new VersionDescriptor(Guid.NewGuid(), "/media/Peliculas/Movie (2021) {edition-B&W Cut}.mkv", primaryId, TwoHoursTicks, new[] { "en" });
+
+        Assert.False(MediaVersionGrouping.IsSameCut(plain, fanEdit).SameCut);
+        Assert.False(MediaVersionGrouping.IsSameCut(plain, filmmakerCut).SameCut);
+        Assert.False(MediaVersionGrouping.IsSameCut(plain, customTag).SameCut);
     }
 
     [Fact]
@@ -179,6 +195,22 @@ public class MediaVersionGroupingTests
     }
 
     [Fact]
+    public void IsSameCut_RespectsCaseSensitiveAndCaseInsensitivePathComparison()
+    {
+        var primaryId = Guid.NewGuid();
+        var upper = new VersionDescriptor(primaryId, "/media/Movie.mkv", null, TwoHoursTicks, new[] { "en" });
+        var lower = new VersionDescriptor(Guid.NewGuid(), "/media/movie.mkv", primaryId, TwoHoursTicks, new[] { "en" });
+
+        // Case-sensitive filesystem (Linux): distinct files, allowed to match as same cut.
+        Assert.True(MediaVersionGrouping.IsSameCut(upper, lower, pathComparison: StringComparison.Ordinal).SameCut);
+
+        // Case-insensitive filesystem (Windows/macOS): same file, rejected.
+        var (sameCut, reason) = MediaVersionGrouping.IsSameCut(upper, lower, pathComparison: StringComparison.OrdinalIgnoreCase);
+        Assert.False(sameCut);
+        Assert.Equal("same path", reason);
+    }
+
+    [Fact]
     public void IsSameCut_UnknownRuntimeOrInvalidInputs_FailSafeReturnsFalse()
     {
         var id1 = Guid.NewGuid();
@@ -199,18 +231,24 @@ public class MediaVersionGroupingTests
     }
 
     [Fact]
-    public void BuildDeduplicationPlan_SkipsSameCutAlternatesAndKeepsDifferentCuts()
+    public void BuildDeduplicationPlan_SkipsSameCutAlternatesKeepsDifferentCutsAndRespectsSupplierGate()
     {
         var primaryId = Guid.NewGuid();
+        var embeddedOnlyPrimaryId = Guid.NewGuid();
         var alt720Id = Guid.NewGuid();
+        var altOfEmbeddedOnlyId = Guid.NewGuid();
         var directorsCutId = Guid.NewGuid();
         var orphanAltId = Guid.NewGuid();
         var selfRefId = Guid.NewGuid();
 
         var primary = new VersionDescriptor(
             primaryId, "/media/Film (2022) 1080p.mkv", null, TwoHoursTicks, new[] { "es", "en" });
+        var embeddedOnlyPrimary = new VersionDescriptor(
+            embeddedOnlyPrimaryId, "/media/Embedded (2022) 1080p.mkv", null, TwoHoursTicks, new[] { "en" });
         var alt720 = new VersionDescriptor(
             alt720Id, "/media/Film (2022) 1080p - 720p.mp4", primaryId, TwoHoursTicks + TimeSpan.FromMilliseconds(300).Ticks, new[] { "spa", "eng" });
+        var altOfEmbeddedOnly = new VersionDescriptor(
+            altOfEmbeddedOnlyId, "/media/Embedded (2022) 1080p - 720p.mp4", embeddedOnlyPrimaryId, TwoHoursTicks, new[] { "en" });
         var directorsCut = new VersionDescriptor(
             directorsCutId, "/media/Film (2022) Director's Cut.mkv", primaryId, TwoHoursTicks + TimeSpan.FromMinutes(15).Ticks, new[] { "es", "en" });
         var orphanAlt = new VersionDescriptor(
@@ -218,14 +256,20 @@ public class MediaVersionGroupingTests
         var selfRef = new VersionDescriptor(
             selfRefId, "/media/Self.mkv", selfRefId, TwoHoursTicks, new[] { "en" });
 
-        var lookup = new Dictionary<Guid, VersionDescriptor> { [primaryId] = primary };
+        var lookup = new Dictionary<Guid, VersionDescriptor>
+        {
+            [primaryId] = primary,
+            [embeddedOnlyPrimaryId] = embeddedOnlyPrimary,
+        };
 
         var plan = MediaVersionGrouping.BuildDeduplicationPlan(
-            new[] { primary, alt720, directorsCut, orphanAlt, selfRef },
-            id => lookup.TryGetValue(id, out var d) ? d : null);
+            new[] { primary, embeddedOnlyPrimary, alt720, altOfEmbeddedOnly, directorsCut, orphanAlt, selfRef },
+            id => lookup.TryGetValue(id, out var d) ? d : null,
+            canPrimarySupplySubtitles: id => id == primaryId);
 
         Assert.Single(plan.SkippedAlternateToPrimaryId);
         Assert.Equal(primaryId, plan.SkippedAlternateToPrimaryId[alt720Id]);
+        Assert.False(plan.SkippedAlternateToPrimaryId.ContainsKey(altOfEmbeddedOnlyId));
         Assert.False(plan.SkippedAlternateToPrimaryId.ContainsKey(directorsCutId));
         Assert.False(plan.SkippedAlternateToPrimaryId.ContainsKey(orphanAltId));
         Assert.False(plan.SkippedAlternateToPrimaryId.ContainsKey(selfRefId));
@@ -234,15 +278,24 @@ public class MediaVersionGroupingTests
     }
 
     [Fact]
-    public void BuildMirroredSubtitlePath_RemapsOwnedSidecarsAndRejectsNonOwnedOrForeignFiles()
+    public void SourceSubtitleSearchPattern_UsesPrefixWhenNameIsFirstAndWildcardOtherwise()
+    {
+        Assert.Equal("Movie.*.srt", MediaVersionGrouping.SourceSubtitleSearchPattern("Movie", SubtitleNaming.DefaultTemplate));
+        Assert.Equal("Movie.*.srt", MediaVersionGrouping.SourceSubtitleSearchPattern("Movie", null));
+        Assert.Equal("*Movie*.srt", MediaVersionGrouping.SourceSubtitleSearchPattern("Movie", "{lang}.{name}.{label}{.type}"));
+    }
+
+    [Fact]
+    public void BuildMirroredSubtitlePath_RemapsDefaultCustomAndLegacyTemplatesAndExcludesAlternateSidecars()
     {
         var primaryMedia = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.mkv");
         var altMedia = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.mp4");
 
-        // Full WhisperSubs sidecar
+        // Full WhisperSubs sidecar (default template)
         var fullSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs.srt");
         var fullExpected = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.WhisperSubs.srt");
         Assert.Equal(fullExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, fullSrc, altMedia, "WhisperSubs"));
+        Assert.True(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, fullSrc, "WhisperSubs"));
 
         // Forced WhisperSubs sidecar
         var forcedSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs.forced.srt");
@@ -254,18 +307,80 @@ public class MediaVersionGroupingTests
         var translatedExpected = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.en.WhisperSubs.translated.srt");
         Assert.Equal(translatedExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, translatedSrc, altMedia, "WhisperSubs"));
 
-        // Legacy .generated.srt sidecar
+        // Legacy .generated.srt / .forced.generated.srt / .translated.srt sidecars
         var legacySrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.generated.srt");
         var legacyExpected = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.generated.srt");
         Assert.Equal(legacyExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, legacySrc, altMedia, "WhisperSubs"));
+        Assert.True(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, legacySrc, "WhisperSubs"));
+
+        var legacyForcedSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.forced.generated.srt");
+        var legacyForcedExpected = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.forced.generated.srt");
+        Assert.Equal(legacyForcedExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, legacyForcedSrc, altMedia, "WhisperSubs"));
+
+        // Custom template where {lang} precedes {name}
+        var langFirstTemplate = "{lang}.{name}.{label}{.type}";
+        var customSrc = Path.Combine("/media", "Peliculas", "en.La jungla 4.0 (2007) BluRay.WhisperSubs.srt");
+        var customExpected = Path.Combine("/media", "Peliculas", "en.La jungla 4.0 (2007) BluRay - 720p.WhisperSubs.srt");
+        Assert.Equal(customExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, customSrc, altMedia, "WhisperSubs", langFirstTemplate));
+        Assert.True(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, customSrc, "WhisperSubs", langFirstTemplate));
+
+        // Previously written default-template file still matches after switching to a custom template
+        Assert.Equal(fullExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, fullSrc, altMedia, "WhisperSubs", langFirstTemplate));
+        Assert.True(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, fullSrc, "WhisperSubs", langFirstTemplate));
+
+        // Custom template with bare {type} between dots
+        var bareTypeTemplate = "{name}.{lang}.{type}.{label}";
+        var bareFullSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs.srt");
+        var bareForcedSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.forced.WhisperSubs.srt");
+        Assert.Equal(
+            Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.WhisperSubs.srt"),
+            MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, bareFullSrc, altMedia, "WhisperSubs", bareTypeTemplate));
+        Assert.Equal(
+            Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.forced.WhisperSubs.srt"),
+            MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, bareForcedSrc, altMedia, "WhisperSubs", bareTypeTemplate));
+
+        // Leading, trailing, and hyphenated bare {type} templates
+        Assert.Equal(
+            Path.Combine("/media", "Peliculas", "forced.La jungla 4.0 (2007) BluRay - 720p.es.WhisperSubs.srt"),
+            MediaVersionGrouping.BuildMirroredSubtitlePath(
+                primaryMedia,
+                Path.Combine("/media", "Peliculas", "forced.La jungla 4.0 (2007) BluRay.es.WhisperSubs.srt"),
+                altMedia,
+                "WhisperSubs",
+                "{type}.{name}.{lang}.{label}"));
+        Assert.Equal(
+            Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.WhisperSubs.forced.srt"),
+            MediaVersionGrouping.BuildMirroredSubtitlePath(
+                primaryMedia,
+                Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs.forced.srt"),
+                altMedia,
+                "WhisperSubs",
+                "{name}.{lang}.{label}.{type}"));
+        Assert.Equal(
+            Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.WhisperSubs-forced.srt"),
+            MediaVersionGrouping.BuildMirroredSubtitlePath(
+                primaryMedia,
+                Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs-forced.srt"),
+                altMedia,
+                "WhisperSubs",
+                "{name}.{lang}.{label}-{type}"));
+
+        // Alternate's own sidecar (Movie.mkv + Movie.720p.mkv) must NEVER be mistaken for primary's
+        var dotPrimary = Path.Combine("/media", "Movie.mkv");
+        var dotAlt = Path.Combine("/media", "Movie.720p.mkv");
+        var dotAltSidecar = Path.Combine("/media", "Movie.720p.en.WhisperSubs.srt");
+        Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(dotPrimary, dotAltSidecar, dotAlt, "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(dotPrimary, dotAltSidecar, "WhisperSubs"));
 
         // User-supplied (non-plugin) subtitle must not be mirrored
         var userSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.srt");
         Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, userSrc, altMedia, "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, userSrc, "WhisperSubs"));
 
         // Non-.srt file (e.g. .noforeignlang marker) must not be mirrored
         var markerSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs.forced.noforeignlang");
         Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, markerSrc, altMedia, "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, markerSrc, "WhisperSubs"));
 
         // Sibling movie sharing a prefix ("Movie" vs "Movie 2") must not match
         var siblingSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay 2.es.WhisperSubs.srt");
@@ -276,10 +391,13 @@ public class MediaVersionGroupingTests
         Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, "", altMedia, "WhisperSubs"));
         Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, fullSrc, "", "WhisperSubs"));
         Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, fullSrc, primaryMedia, "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle("", fullSrc, "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, "", "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, fullSrc, ""));
     }
 
     [Fact]
-    public void NeedsMirrorWrite_WritesWhenMissingOrChangedAndSkipsWhenUpToDate()
+    public void NeedsMirrorWrite_WritesWhenMissingNewerOrSameTickDifferentSizeAndPreservesNewerTarget()
     {
         var t1 = new DateTime(2026, 12, 19, 10, 0, 0, DateTimeKind.Utc);
         var t2 = t1.AddMinutes(5);
@@ -288,6 +406,8 @@ public class MediaVersionGroupingTests
         Assert.True(MediaVersionGrouping.NeedsMirrorWrite(2048, t1, targetExists: true, 1024, t1));
         Assert.True(MediaVersionGrouping.NeedsMirrorWrite(1024, t2, targetExists: true, 1024, t1));
         Assert.False(MediaVersionGrouping.NeedsMirrorWrite(1024, t1, targetExists: true, 1024, t1));
+        // Strictly newer target is preserved even if size differs
+        Assert.False(MediaVersionGrouping.NeedsMirrorWrite(1024, t1, targetExists: true, 2048, t2));
         Assert.False(MediaVersionGrouping.NeedsMirrorWrite(1024, t1, targetExists: true, 1024, t2));
     }
 
