@@ -111,6 +111,13 @@ namespace WhisperSubs.Controller
                 c.SubtitleFilenameTemplate ?? string.Empty,
                 c.SubtitleLabel ?? string.Empty);
 
+            // Appended only when turned off so existing installs keep their persisted skip cache on
+            // upgrade (default is true); flipping it off drops cached skips so alternates are re-evaluated.
+            if (!c.ShareSubtitlesAcrossSameCutVersions)
+            {
+                signature += "|versionDedup=0";
+            }
+
             // The extra translation targets change which English titles count as complete, so a changed
             // list must drop cached skips. Appended only when non-empty: with no targets the signature is
             // byte-identical to the one an existing install persisted, so upgrading keeps its cache.

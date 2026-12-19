@@ -325,6 +325,11 @@ namespace WhisperSubs.Controller
             if (NotCoveredOnly(outcomes) is { } notCovered) throw notCovered;
 
             QueueMetadataRefresh(item);
+
+            if (config?.ShareSubtitlesAcrossSameCutVersions != false && item is Video primaryVideo)
+            {
+                await MirrorSubtitlesToSameCutAlternatesAsync(primaryVideo, cancellationToken);
+            }
         }
 
         /// <summary>
@@ -388,6 +393,11 @@ namespace WhisperSubs.Controller
             if (result.Outcome == GenerationOutcome.Succeeded)
             {
                 QueueMetadataRefresh(item);
+
+                if (Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false && item is Video primaryVideo)
+                {
+                    await MirrorSubtitlesToSameCutAlternatesAsync(primaryVideo, cancellationToken);
+                }
             }
             else
             {
@@ -2123,6 +2133,208 @@ namespace WhisperSubs.Controller
             {
                 _logger.LogWarning(ex, "Could not queue a metadata refresh for {ItemName}; Jellyfin shows the new subtitle after its next library scan", item.Name);
             }
+        }
+
+        /// <summary>
+        /// Adapts a Jellyfin <see cref="Video"/> into a pure <see cref="VersionDescriptor"/> for
+        /// same-cut comparison via <see cref="MediaVersionGrouping"/>.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Thin adapter over Jellyfin's Video entity")]
+        internal static VersionDescriptor BuildVersionDescriptor(Video video)
+            => new(
+                video.Id,
+                video.Path ?? string.Empty,
+                MediaVersionGrouping.ParsePrimaryVersionId(video.PrimaryVersionId),
+                video.RunTimeTicks,
+                SubtitleStreamReader.GetAudioLanguages(video));
+
+        /// <summary>
+        /// Mirrors all plugin-owned <c>.srt</c> sidecars of <paramref name="primary"/> to every
+        /// grouped alternate version that shares the same cut (runtime within 2 s, matching audio
+        /// languages, matching edition tags). Different cuts are left alone so they can be
+        /// transcribed independently. Best-effort: never fails the primary job.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Orchestrates Jellyfin library lookups and filesystem sidecar copies")]
+        internal async Task MirrorSubtitlesToSameCutAlternatesAsync(Video primary, CancellationToken cancellationToken)
+        {
+            if (primary == null || string.IsNullOrEmpty(primary.Path))
+            {
+                return;
+            }
+
+            var alternates = ResolveAlternateVideos(primary);
+            if (alternates.Count == 0)
+            {
+                return;
+            }
+
+            var primaryDesc = BuildVersionDescriptor(primary);
+            foreach (var alternate in alternates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var altDesc = BuildVersionDescriptor(alternate);
+                var (sameCut, reason) = MediaVersionGrouping.IsSameCut(primaryDesc, altDesc);
+                if (!sameCut)
+                {
+                    _logger.LogDebug(
+                        "Not mirroring subtitles from {Primary} to alternate {Alternate}: {Reason}",
+                        primary.Path, alternate.Path, reason);
+                    continue;
+                }
+
+                await MirrorSubtitlesToAlternateAsync(primary, alternate, cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Copies any missing or updated plugin-owned <c>.srt</c> sidecars from
+        /// <paramref name="primary"/> to <paramref name="alternate"/> and queues a metadata refresh
+        /// on <paramref name="alternate"/> when at least one file was written.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Filesystem sidecar copy and Jellyfin metadata refresh")]
+        internal Task<int> MirrorSubtitlesToAlternateAsync(Video primary, Video alternate, CancellationToken cancellationToken)
+        {
+            if (primary == null || alternate == null
+                || string.IsNullOrEmpty(primary.Path) || string.IsNullOrEmpty(alternate.Path))
+            {
+                return Task.FromResult(0);
+            }
+
+            var primaryDir = Path.GetDirectoryName(primary.Path);
+            var primaryBase = Path.GetFileNameWithoutExtension(primary.Path);
+            if (string.IsNullOrEmpty(primaryDir) || string.IsNullOrEmpty(primaryBase))
+            {
+                return Task.FromResult(0);
+            }
+
+            var label = Plugin.Instance?.Configuration?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
+            var primarySubs = FindGeneratedFiles(primary, primaryDir, primaryBase + ".*.srt")
+                .Where(f => SubtitleNaming.IsPluginOwnedSubtitle(Path.GetFileName(f), label))
+                .ToList();
+
+            if (primarySubs.Count == 0)
+            {
+                return Task.FromResult(0);
+            }
+
+            var copied = 0;
+            foreach (var sourcePath in primarySubs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var mediaAdjacentTarget = MediaVersionGrouping.BuildMirroredSubtitlePath(
+                    primary.Path, sourcePath, alternate.Path, label);
+                if (string.IsNullOrEmpty(mediaAdjacentTarget))
+                {
+                    continue;
+                }
+
+                var targetPath = ResolveSubtitleSavePath(alternate, mediaAdjacentTarget);
+                if (string.Equals(sourcePath, targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var srcInfo = new FileInfo(sourcePath);
+                    if (!srcInfo.Exists)
+                    {
+                        continue;
+                    }
+
+                    var dstInfo = new FileInfo(targetPath);
+                    if (!MediaVersionGrouping.NeedsMirrorWrite(
+                            srcInfo.Length, srcInfo.LastWriteTimeUtc,
+                            dstInfo.Exists, dstInfo.Exists ? dstInfo.Length : 0,
+                            dstInfo.Exists ? dstInfo.LastWriteTimeUtc : DateTime.MinValue))
+                    {
+                        continue;
+                    }
+
+                    var tmp = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.Copy(sourcePath, tmp, overwrite: true);
+                        File.Move(tmp, targetPath, overwrite: true);
+                        try { File.SetLastWriteTimeUtc(targetPath, srcInfo.LastWriteTimeUtc); } catch { /* best-effort */ }
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort */ }
+                        throw;
+                    }
+
+                    copied++;
+                    _logger.LogInformation(
+                        "Mirrored subtitle {Source} to same-cut alternate {Target}",
+                        Path.GetFileName(sourcePath), targetPath);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex, "Failed to mirror subtitle {Source} to same-cut alternate {Target}",
+                        sourcePath, targetPath);
+                }
+            }
+
+            if (copied > 0)
+            {
+                QueueMetadataRefresh(alternate);
+            }
+
+            return Task.FromResult(copied);
+        }
+
+        [ExcludeFromCodeCoverage(Justification = "Reads Jellyfin Video alternate links via ILibraryManager")]
+        private List<Video> ResolveAlternateVideos(Video primary)
+        {
+            var result = new List<Video>();
+            var seen = new HashSet<Guid> { primary.Id };
+
+            void AddIfVideo(BaseItem? candidate)
+            {
+                if (candidate is Video alt && !string.IsNullOrEmpty(alt.Path) && seen.Add(alt.Id))
+                {
+                    result.Add(alt);
+                }
+            }
+
+            try
+            {
+                if (primary.LinkedAlternateVersions != null)
+                {
+                    foreach (var linked in primary.LinkedAlternateVersions)
+                    {
+                        if (linked == null) continue;
+                        BaseItem? found = null;
+                        if (linked.ItemId.HasValue && linked.ItemId.Value != Guid.Empty)
+                        {
+                            found = _libraryManager.GetItemById(linked.ItemId.Value);
+                        }
+                        if (found == null && !string.IsNullOrEmpty(linked.Path))
+                        {
+                            found = _libraryManager.FindByPath(linked.Path, false);
+                        }
+                        AddIfVideo(found);
+                    }
+                }
+
+                if (primary.LocalAlternateVersions != null)
+                {
+                    foreach (var altPath in primary.LocalAlternateVersions)
+                    {
+                        if (string.IsNullOrWhiteSpace(altPath)) continue;
+                        AddIfVideo(_libraryManager.FindByPath(altPath, false));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not resolve alternate versions for {ItemName}", primary.Name);
+            }
+
+            return result;
         }
 
         /// <summary>

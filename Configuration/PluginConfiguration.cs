@@ -226,6 +226,16 @@ namespace WhisperSubs.Configuration
         public bool IgnoreForcedSubtitles { get; set; } = true;
 
         /// <summary>
+        /// When enabled (default), grouped alternate versions of a video that share the same cut as
+        /// the primary version (runtime within 2 seconds, matching audio languages, and no differing
+        /// edition tag such as Director's Cut vs. Theatrical) are not transcribed separately. Instead,
+        /// WhisperSubs transcribes only the primary version and mirrors its generated <c>.srt</c>
+        /// sidecars alongside each same-cut alternate so viewers on any version see the subtitles
+        /// without duplicating transcription work. Different cuts are still transcribed independently.
+        /// </summary>
+        public bool ShareSubtitlesAcrossSameCutVersions { get; set; } = true;
+
+        /// <summary>
         /// Whether the auto-generation task transcribes each title in its own spoken (audio)
         /// language — e.g. a Korean film gets Korean subtitles, an English film gets English.
         /// This is the primary "generate subtitles" switch. Default true. An English subtitle for

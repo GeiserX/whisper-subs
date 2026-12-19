@@ -169,6 +169,7 @@ namespace WhisperSubs.ScheduledTasks
 
             var allItems = new List<(BaseItem Item, string LibraryName)>();
             var seenItemIds = new HashSet<Guid>();   // dispatch each item once, even when two libraries reach it
+            var videosById = new Dictionary<Guid, Video>();
             foreach (var libraryId in enabledLibraryIds)
             {
                 var library = _libraryManager.GetItemById(libraryId);
@@ -194,12 +195,87 @@ namespace WhisperSubs.ScheduledTasks
 
                     if (queryItem is Video video)
                     {
+                        // Remember every enumerated video before the HasSubtitles filter so a secondary
+                        // version can still resolve its primary even when the primary already has subs.
+                        videosById[video.Id] = video;
                         if (!needsForced && !needsTranslation && video.HasSubtitles) continue;
                         allItems.Add((video, libraryName));
                     }
                     else if (queryItem is MediaBrowser.Controller.Entities.Audio.Audio)
                     {
                         allItems.Add((queryItem, libraryName));
+                    }
+                }
+            }
+
+            // Skip grouped alternate versions that share the same cut as their primary (e.g. a 720p
+            // encode alongside a 1080p/4K original): transcribe only the primary and mirror its
+            // WhisperSubs .srt sidecars to the alternate. Different cuts stay in allItems.
+            if (config.ShareSubtitlesAcrossSameCutVersions && allItems.Count > 0)
+            {
+                var descriptorCache = new Dictionary<Guid, VersionDescriptor>();
+                VersionDescriptor GetDescriptor(Video v)
+                {
+                    if (!descriptorCache.TryGetValue(v.Id, out var desc))
+                    {
+                        desc = SubtitleManager.BuildVersionDescriptor(v);
+                        descriptorCache[v.Id] = desc;
+                    }
+                    return desc;
+                }
+
+                Video? ResolvePrimaryVideo(Guid primaryId)
+                {
+                    if (videosById.TryGetValue(primaryId, out var cached)) return cached;
+                    if (_libraryManager.GetItemById(primaryId) is Video fetched && !string.IsNullOrEmpty(fetched.Path))
+                    {
+                        videosById[primaryId] = fetched;
+                        return fetched;
+                    }
+                    return null;
+                }
+
+                // Only inspect videos that actually declare a PrimaryVersionId so single-version
+                // libraries pay zero stream-lookup overhead.
+                var secondaryCandidates = new List<VersionDescriptor>();
+                foreach (var (item, _) in allItems)
+                {
+                    if (item is Video v && MediaVersionGrouping.ParsePrimaryVersionId(v.PrimaryVersionId).HasValue)
+                    {
+                        secondaryCandidates.Add(GetDescriptor(v));
+                    }
+                }
+
+                if (secondaryCandidates.Count > 0)
+                {
+                    var dedupPlan = MediaVersionGrouping.BuildDeduplicationPlan(
+                        secondaryCandidates,
+                        primaryId =>
+                        {
+                            var pv = ResolvePrimaryVideo(primaryId);
+                            return pv != null ? GetDescriptor(pv) : null;
+                        });
+
+                    if (dedupPlan.SkippedAlternateToPrimaryId.Count > 0)
+                    {
+                        allItems = allItems
+                            .Where(entry => !dedupPlan.SkippedAlternateToPrimaryId.ContainsKey(entry.Item.Id))
+                            .ToList();
+
+                        var mirroredCount = 0;
+                        foreach (var (altId, primaryId) in dedupPlan.SkippedAlternateToPrimaryId)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (videosById.TryGetValue(primaryId, out var primaryVid)
+                                && videosById.TryGetValue(altId, out var altVid))
+                            {
+                                mirroredCount += await manager.MirrorSubtitlesToAlternateAsync(primaryVid, altVid, cancellationToken);
+                            }
+                        }
+
+                        _logger.LogInformation(
+                            "Skipped {Skipped} same-cut alternate version(s) from transcription ({Mirrored} existing subtitle file(s) mirrored from primary)",
+                            dedupPlan.SkippedAlternateToPrimaryId.Count, mirroredCount);
                     }
                 }
             }
