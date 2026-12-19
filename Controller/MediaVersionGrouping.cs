@@ -652,8 +652,11 @@ namespace WhisperSubs.Controller
         private static bool TryMatchLegacySubtitle(string subFileName, string primaryBase, out string suffix)
         {
             suffix = string.Empty;
+            // Allow an optional label segment between the language and the legacy marker so files
+            // written by the "Keep .generated" preset ({name}.{lang}.{label}.generated) remain
+            // mirrorable even after the user changes SubtitleLabel.
             var pattern = "^" + Regex.Escape(primaryBase)
-                + @"(?<suffix>\." + LanguageTokenPattern + @"\.(?:forced\.generated|generated|translated)\.srt)$";
+                + @"(?<suffix>\." + LanguageTokenPattern + @"(?:\.[^.]+)?\.(?:forced\.generated|generated|translated)\.srt)$";
             var match = Regex.Match(subFileName, pattern, RegexOptions.IgnoreCase);
             if (!match.Success)
             {
@@ -662,6 +665,81 @@ namespace WhisperSubs.Controller
 
             suffix = match.Groups["suffix"].Value;
             return true;
+        }
+
+        /// <summary>
+        /// Computes the media-adjacent mirrored <c>.forced.noforeignlang</c> marker path for
+        /// <paramref name="alternateMediaPath"/> from a primary item's marker file
+        /// (<c>{primaryBase}.{lang}.forced.noforeignlang</c>), so a same-cut alternate does not
+        /// repeat a full forced-subtitle language-detection scan when the primary already confirmed
+        /// there is no foreign dialogue. Returns <c>null</c> for non-matching or identical paths.
+        /// </summary>
+        internal static string? BuildMirroredNoForeignMarkerPath(
+            string primaryMediaPath,
+            string primaryMarkerPath,
+            string alternateMediaPath,
+            StringComparison? pathComparison = null)
+        {
+            if (string.IsNullOrWhiteSpace(primaryMediaPath)
+                || string.IsNullOrWhiteSpace(primaryMarkerPath)
+                || string.IsNullOrWhiteSpace(alternateMediaPath))
+            {
+                return null;
+            }
+
+            var primaryBase = Path.GetFileNameWithoutExtension(primaryMediaPath);
+            var alternateBase = Path.GetFileNameWithoutExtension(alternateMediaPath);
+            if (string.IsNullOrEmpty(primaryBase) || string.IsNullOrEmpty(alternateBase))
+            {
+                return null;
+            }
+
+            var fileName = Path.GetFileName(primaryMarkerPath);
+            var pattern = "^" + Regex.Escape(primaryBase)
+                + @"(?<suffix>\." + LanguageTokenPattern + @"\.forced\.noforeignlang)$";
+            var match = Regex.Match(fileName, pattern, RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return null;
+            }
+
+            var alternateDir = Path.GetDirectoryName(alternateMediaPath) ?? string.Empty;
+            var mirroredPath = Path.Combine(alternateDir, alternateBase + match.Groups["suffix"].Value);
+            var comparison = pathComparison ?? DefaultPathComparison;
+            return string.Equals(primaryMarkerPath, mirroredPath, comparison) ? null : mirroredPath;
+        }
+
+        /// <summary>
+        /// Stable-orders <paramref name="items"/> so primaries and standalone items precede any
+        /// same-cut alternate versions present in <paramref name="sameCutAlternateToPrimaryId"/>.
+        /// Keeps original relative order within each partition.
+        /// </summary>
+        internal static List<T> OrderPrimariesBeforeSameCutAlternates<T>(
+            IReadOnlyList<T> items,
+            Func<T, Guid> getId,
+            IReadOnlyDictionary<Guid, Guid> sameCutAlternateToPrimaryId)
+        {
+            if (items.Count <= 1 || sameCutAlternateToPrimaryId.Count == 0)
+            {
+                return new List<T>(items);
+            }
+
+            var primariesAndStandalone = new List<T>(items.Count);
+            var sameCutAlternates = new List<T>();
+            foreach (var item in items)
+            {
+                if (sameCutAlternateToPrimaryId.ContainsKey(getId(item)))
+                {
+                    sameCutAlternates.Add(item);
+                }
+                else
+                {
+                    primariesAndStandalone.Add(item);
+                }
+            }
+
+            primariesAndStandalone.AddRange(sameCutAlternates);
+            return primariesAndStandalone;
         }
 
         /// <summary>

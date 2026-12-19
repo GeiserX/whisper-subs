@@ -317,6 +317,12 @@ public class MediaVersionGroupingTests
         var legacyForcedExpected = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.forced.generated.srt");
         Assert.Equal(legacyForcedExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, legacyForcedSrc, altMedia, "WhisperSubs"));
 
+        // Legacy "Keep .generated" preset written with an older label stays mirrorable after a label change
+        var oldLabelLegacySrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.en.OldLabel.generated.srt");
+        var oldLabelLegacyExpected = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.en.OldLabel.generated.srt");
+        Assert.Equal(oldLabelLegacyExpected, MediaVersionGrouping.BuildMirroredSubtitlePath(primaryMedia, oldLabelLegacySrc, altMedia, "WhisperSubs"));
+        Assert.True(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, oldLabelLegacySrc, "WhisperSubs"));
+
         // Custom template where {lang} precedes {name}
         var langFirstTemplate = "{lang}.{name}.{label}{.type}";
         var customSrc = Path.Combine("/media", "Peliculas", "en.La jungla 4.0 (2007) BluRay.WhisperSubs.srt");
@@ -357,20 +363,23 @@ public class MediaVersionGroupingTests
                 "WhisperSubs",
                 "{name}.{lang}.{label}.{type}"));
         Assert.Equal(
-            Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es.WhisperSubs-forced.srt"),
+            Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay - 720p.es-forced.WhisperSubs.srt"),
             MediaVersionGrouping.BuildMirroredSubtitlePath(
                 primaryMedia,
-                Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.WhisperSubs-forced.srt"),
+                Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es-forced.WhisperSubs.srt"),
                 altMedia,
                 "WhisperSubs",
-                "{name}.{lang}.{label}-{type}"));
+                "{name}.{lang}-{type}.{label}"));
 
         // Alternate's own sidecar (Movie.mkv + Movie.720p.mkv) must NEVER be mistaken for primary's
         var dotPrimary = Path.Combine("/media", "Movie.mkv");
         var dotAlt = Path.Combine("/media", "Movie.720p.mkv");
         var dotAltSidecar = Path.Combine("/media", "Movie.720p.en.WhisperSubs.srt");
+        var dotAltOldLabel = Path.Combine("/media", "Movie.720p.en.OldLabel.generated.srt");
         Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(dotPrimary, dotAltSidecar, dotAlt, "WhisperSubs"));
         Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(dotPrimary, dotAltSidecar, "WhisperSubs"));
+        Assert.Null(MediaVersionGrouping.BuildMirroredSubtitlePath(dotPrimary, dotAltOldLabel, dotAlt, "WhisperSubs"));
+        Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(dotPrimary, dotAltOldLabel, "WhisperSubs"));
 
         // User-supplied (non-plugin) subtitle must not be mirrored
         var userSrc = Path.Combine("/media", "Peliculas", "La jungla 4.0 (2007) BluRay.es.srt");
@@ -394,6 +403,57 @@ public class MediaVersionGroupingTests
         Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle("", fullSrc, "WhisperSubs"));
         Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, "", "WhisperSubs"));
         Assert.False(MediaVersionGrouping.IsPrimaryOwnedSubtitle(primaryMedia, fullSrc, ""));
+    }
+
+    [Fact]
+    public void BuildMirroredNoForeignMarkerPath_RemapsPrimaryMarkerAndRejectsInvalidOrAlternateMarkers()
+    {
+        var primaryMedia = Path.Combine("/media", "Movie.mkv");
+        var altMedia = Path.Combine("/media", "Movie.720p.mkv");
+        var primaryMarker = Path.Combine("/media", "Movie.es.forced.noforeignlang");
+        var expectedAltMarker = Path.Combine("/media", "Movie.720p.es.forced.noforeignlang");
+
+        Assert.Equal(expectedAltMarker, MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(primaryMedia, primaryMarker, altMedia));
+        // Alternate's own marker must not match primary
+        Assert.Null(MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(primaryMedia, expectedAltMarker, altMedia));
+        // Non-marker file, missing args, or same path
+        Assert.Null(MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(primaryMedia, Path.Combine("/media", "Movie.es.WhisperSubs.srt"), altMedia));
+        Assert.Null(MediaVersionGrouping.BuildMirroredNoForeignMarkerPath("", primaryMarker, altMedia));
+        Assert.Null(MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(primaryMedia, "", altMedia));
+        Assert.Null(MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(primaryMedia, primaryMarker, ""));
+        Assert.Null(MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(primaryMedia, primaryMarker, primaryMedia));
+    }
+
+    [Fact]
+    public void OrderPrimariesBeforeSameCutAlternates_MovesAlternatesAfterPrimariesPreservingRelativeOrder()
+    {
+        var p1 = Guid.NewGuid();
+        var a1 = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var p2 = Guid.NewGuid();
+        var a2 = Guid.NewGuid();
+
+        var altMap = new Dictionary<Guid, Guid>
+        {
+            [a1] = p1,
+            [a2] = p2,
+        };
+
+        var ordered = MediaVersionGrouping.OrderPrimariesBeforeSameCutAlternates(
+            new[] { a1, p1, a2, s1, p2 },
+            id => id,
+            altMap);
+
+        Assert.Equal(new[] { p1, s1, p2, a1, a2 }, ordered);
+
+        // No-op fast path when empty or single
+        var single = MediaVersionGrouping.OrderPrimariesBeforeSameCutAlternates(
+            new[] { p1 }, id => id, altMap);
+        Assert.Equal(new[] { p1 }, single);
+
+        var noAlts = MediaVersionGrouping.OrderPrimariesBeforeSameCutAlternates(
+            new[] { p1, p2 }, id => id, new Dictionary<Guid, Guid>());
+        Assert.Equal(new[] { p1, p2 }, noAlts);
     }
 
     [Fact]

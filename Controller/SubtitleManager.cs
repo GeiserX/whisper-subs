@@ -42,8 +42,10 @@ namespace WhisperSubs.Controller
         private static async Task WriteTextAtomicAsync(string path, string content, CancellationToken cancellationToken)
         {
             // Unique temp name so two workers writing the SAME sidecar to a shared filesystem never collide
-            // on one .tmp (a torn write, or a FileNotFound on the loser's rename). Best-effort cleanup so a
-            // mid-write crash leaves no orphan .tmp behind.
+            // on one .tmp (a torn write, or a FileNotFound on the loser's rename). Serialized with
+            // MirrorGate so a concurrent same-cut mirror cannot replace a freshly committed direct write.
+            // Best-effort cleanup so a mid-write crash leaves no orphan .tmp behind.
+            await MirrorGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -54,6 +56,10 @@ namespace WhisperSubs.Controller
             {
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort cleanup */ }
                 throw;
+            }
+            finally
+            {
+                MirrorGate.Release();
             }
         }
 
@@ -2082,7 +2088,7 @@ namespace WhisperSubs.Controller
                         // the detector misread): the title has no foreign dialogue to subtitle.
                         // A pass whose only foreign lines were left out by the skip setting says so in the marker,
                         // so switching the setting back to Whisper transcribes them on the next run.
-                        await File.WriteAllTextAsync(noForeignMarkerPath, skippedSegments > 0 ? SkippedUncoveredMarker : "", CancellationToken.None);
+                        await WriteTextAtomicAsync(noForeignMarkerPath, skippedSegments > 0 ? SkippedUncoveredMarker : "", CancellationToken.None);
                         _logger.LogInformation("Foreign segments of {ItemName} held no speech ({Count} transcribed), wrote no-foreign marker",
                             item.Name, mergedSegments.Count);
                         return (GenerationOutcome.Skipped, null);
@@ -2190,35 +2196,6 @@ namespace WhisperSubs.Controller
         }
 
         /// <summary>
-        /// True when <paramref name="primary"/> already has at least one plugin-owned <c>.srt</c>
-        /// sidecar on disk that can be mirrored to a same-cut alternate. Used by the sweep so an
-        /// alternate is not skipped when its primary was excluded only because of embedded subtitles.
-        /// </summary>
-        [ExcludeFromCodeCoverage(Justification = "Filesystem enumeration over Jellyfin item paths")]
-        internal bool HasMirrorableSubtitles(Video primary)
-        {
-            if (primary == null || string.IsNullOrEmpty(primary.Path))
-            {
-                return false;
-            }
-
-            var primaryDir = Path.GetDirectoryName(primary.Path);
-            var primaryBase = Path.GetFileNameWithoutExtension(primary.Path);
-            if (string.IsNullOrEmpty(primaryDir) || string.IsNullOrEmpty(primaryBase))
-            {
-                return false;
-            }
-
-            var config = Plugin.Instance?.Configuration;
-            var label = config?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
-            var template = SubtitleNaming.EffectiveTemplate(config?.SubtitleFilenameTemplate);
-            var searchPattern = MediaVersionGrouping.SourceSubtitleSearchPattern(primaryBase, template);
-
-            return FindGeneratedFiles(primary, primaryDir, searchPattern)
-                .Any(f => MediaVersionGrouping.IsPrimaryOwnedSubtitle(primary.Path, f, label, template));
-        }
-
-        /// <summary>
         /// Copies any missing or updated plugin-owned <c>.srt</c> sidecars from
         /// <paramref name="primary"/> to <paramref name="alternate"/> and queues a metadata refresh
         /// on <paramref name="alternate"/> when at least one file was written. Serialized through
@@ -2253,11 +2230,6 @@ namespace WhisperSubs.Controller
                     .Where(f => MediaVersionGrouping.IsPrimaryOwnedSubtitle(primary.Path, f, label, template))
                     .ToList();
 
-                if (primarySubs.Count == 0)
-                {
-                    return 0;
-                }
-
                 foreach (var sourcePath in primarySubs)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -2275,47 +2247,37 @@ namespace WhisperSubs.Controller
                         continue;
                     }
 
-                    try
+                    if (TryCopySidecarIfNewer(sourcePath, targetPath))
                     {
-                        var srcInfo = new FileInfo(sourcePath);
-                        if (!srcInfo.Exists)
-                        {
-                            continue;
-                        }
-
-                        var dstInfo = new FileInfo(targetPath);
-                        if (!MediaVersionGrouping.NeedsMirrorWrite(
-                                srcInfo.Length, srcInfo.LastWriteTimeUtc,
-                                dstInfo.Exists, dstInfo.Exists ? dstInfo.Length : 0,
-                                dstInfo.Exists ? dstInfo.LastWriteTimeUtc : DateTime.MinValue))
-                        {
-                            continue;
-                        }
-
-                        var tmp = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                        try
-                        {
-                            File.Copy(sourcePath, tmp, overwrite: true);
-                            File.Move(tmp, targetPath, overwrite: true);
-                            try { File.SetLastWriteTimeUtc(targetPath, srcInfo.LastWriteTimeUtc); } catch { /* best-effort */ }
-                        }
-                        catch
-                        {
-                            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort */ }
-                            throw;
-                        }
-
                         copied++;
                         _logger.LogInformation(
                             "Mirrored subtitle {Source} to same-cut alternate {Target}",
                             Path.GetFileName(sourcePath), targetPath);
                     }
-                    catch (Exception ex)
+                }
+
+                // Also mirror .forced.noforeignlang markers so a same-cut alternate does not repeat
+                // the forced-subtitle language-detection scan when the primary already confirmed no
+                // foreign speech exists.
+                var noForeignMarkers = FindGeneratedFiles(primary, primaryDir, primaryBase + ".*.forced.noforeignlang");
+                foreach (var markerSource in noForeignMarkers)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var mediaAdjacentMarker = MediaVersionGrouping.BuildMirroredNoForeignMarkerPath(
+                        primary.Path, markerSource, alternate.Path);
+                    if (string.IsNullOrEmpty(mediaAdjacentMarker))
                     {
-                        _logger.LogWarning(
-                            ex, "Failed to mirror subtitle {Source} to same-cut alternate {Target}",
-                            sourcePath, targetPath);
+                        continue;
                     }
+
+                    var markerTarget = ResolveSubtitleSavePath(alternate, mediaAdjacentMarker);
+                    if (string.Equals(markerSource, markerTarget, MediaVersionGrouping.DefaultPathComparison))
+                    {
+                        continue;
+                    }
+
+                    TryCopySidecarIfNewer(markerSource, markerTarget);
                 }
             }
             finally
@@ -2329,6 +2291,50 @@ namespace WhisperSubs.Controller
             }
 
             return copied;
+        }
+
+        [ExcludeFromCodeCoverage(Justification = "Filesystem copy helper")]
+        private bool TryCopySidecarIfNewer(string sourcePath, string targetPath)
+        {
+            try
+            {
+                var srcInfo = new FileInfo(sourcePath);
+                if (!srcInfo.Exists)
+                {
+                    return false;
+                }
+
+                var dstInfo = new FileInfo(targetPath);
+                if (!MediaVersionGrouping.NeedsMirrorWrite(
+                        srcInfo.Length, srcInfo.LastWriteTimeUtc,
+                        dstInfo.Exists, dstInfo.Exists ? dstInfo.Length : 0,
+                        dstInfo.Exists ? dstInfo.LastWriteTimeUtc : DateTime.MinValue))
+                {
+                    return false;
+                }
+
+                var tmp = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.Copy(sourcePath, tmp, overwrite: true);
+                    File.Move(tmp, targetPath, overwrite: true);
+                    try { File.SetLastWriteTimeUtc(targetPath, srcInfo.LastWriteTimeUtc); } catch { /* best-effort */ }
+                }
+                catch
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best-effort */ }
+                    throw;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex, "Failed to mirror sidecar {Source} to same-cut alternate {Target}",
+                    sourcePath, targetPath);
+                return false;
+            }
         }
 
         [ExcludeFromCodeCoverage(Justification = "Reads Jellyfin Video alternate links via ILibraryManager")]
