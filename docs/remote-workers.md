@@ -1,5 +1,6 @@
 ---
-description: Distributing transcription across machines, and using Groq, OpenAI or OpenRouter as a backend.
+title: "Remote Whisper workers, akou, CrispASR, Groq and OpenAI"
+description: "Offload Jellyfin transcription to Docker Vulkan workers, akou, CrispASR (Qwen3-ASR or Canary), Groq, OpenAI or OpenRouter, with upload caps and Opus encoding."
 ---
 
 # Remote workers and hosted providers

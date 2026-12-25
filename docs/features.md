@@ -1,5 +1,6 @@
 ---
-description: Every feature, the prerequisites, output files, subtitle modes, models, config-file settings and the REST API.
+title: "Features, Jellyfin prerequisites, models and output files"
+description: "Features for Jellyfin 10.11+: nine Whisper models, Qwen3-ASR, Canary translation, forced subtitles, .lrc lyrics, vocal separation, and output filenames."
 ---
 
 # Features in detail

@@ -1,5 +1,6 @@
 ---
-description: What WhisperSubs cannot do, why, and what would have to change.
+title: "Limitations: diarization, translation, turbo models, GPUs"
+description: "What the plugin cannot do and why: no speaker diarization, turbo models cannot translate, Linux-only auto-downloads, image subtitles, and untimed cloud APIs."
 ---
 
 # Limitations

@@ -1,5 +1,6 @@
 ---
-description: The seven binary variants, which one your CPU and GPU can actually run, and how to fix illegal-instruction crashes.
+title: "Choose a whisper.cpp binary variant and fix exit code 132"
+description: "Compare the seven Linux whisper-cli builds (CPU, CUDA 12, Vulkan, ROCm and no-AVX2), check CPU flags, and fix exit code 132 illegal-instruction crashes."
 ---
 
 # Choosing a whisper binary variant

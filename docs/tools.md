@@ -1,3 +1,8 @@
+---
+title: "GPU rental, VPS hosting and Unraid tools for Whisper"
+description: "Hosting and hardware options for Jellyfin subtitle generation: Vast.ai hourly GPUs, Hostinger VPS, Unraid NAS, companion projects, and sponsorship links."
+---
+
 # Useful tools & discounts
 
 Tools and discounts that pair well with WhisperSubs — from renting a GPU to clear a large subtitle backlog to hosting Jellyfin and a Whisper worker.
