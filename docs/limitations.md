@@ -1,6 +1,6 @@
 ---
 title: "Limitations: diarization, translation, turbo models, GPUs"
-description: "What the plugin cannot do and why: no speaker diarization, turbo models cannot translate, Linux-only auto-downloads, image subtitles, and untimed cloud APIs."
+description: "What the plugin cannot do and why: no speaker diarization, turbo models cannot translate, Linux-only engine downloads, image subtitles, and untimed cloud APIs."
 ---
 
 # Limitations
