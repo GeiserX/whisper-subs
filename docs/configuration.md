@@ -1,5 +1,6 @@
 ---
-description: Every WhisperSubs setting, what it does, and its default.
+title: "Settings reference: models, translation, VAD, requests"
+description: "Every plugin setting and default: akou and Qwen3-ASR engines, subtitle modes, filename templates, Silero VAD timing, Canary translation, and user quotas."
 ---
 
 # Settings reference

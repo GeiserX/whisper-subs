@@ -1,5 +1,6 @@
 ---
-description: Installing the whisper engine, including container library requirements and GPU passthrough.
+title: "Install whisper.cpp and GPU libraries for Jellyfin"
+description: "Download whisper-cli and a model in Jellyfin, install libgomp1 and Vulkan or CUDA libraries in Docker, and optionally add BSRoformer vocal separation."
 ---
 
 # Setup guide

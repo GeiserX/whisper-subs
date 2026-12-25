@@ -1,5 +1,6 @@
 ---
-description: Getting the whisper engine working on TrueNAS, Proxmox LXC, Synology, unRAID and other non-standard Jellyfin deployments.
+title: "Install on TrueNAS, Proxmox LXC, Synology, unRAID, Docker"
+description: "Fix missing libraries, container persistence and AVX2 crashes on TrueNAS SCALE, Proxmox LXC, Synology DSM, unRAID and Docker Compose, or pair with akou."
 ---
 
 # Platform-specific installs

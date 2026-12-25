@@ -1,4 +1,6 @@
 ---
+title: "Jellyfin AI subtitle generator plugin with whisper.cpp"
+description: "Generate subtitles in Jellyfin using local AI (whisper.cpp). Supports CUDA, Vulkan and ROCm GPUs, translation, forced subtitles, and remote workers."
 hide:
   - navigation
 ---

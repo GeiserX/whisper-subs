@@ -1,5 +1,6 @@
 ---
-description: The REST endpoints, how a subtitle gets made, and the files the plugin writes.
+title: "REST API endpoints, transcription pipeline and data files"
+description: "Reference for the /Plugins/WhisperSubs admin and user REST endpoints, the nine-step audio-to-SRT pipeline, scheduled task triggers, and files written to disk."
 ---
 
 # API and internals

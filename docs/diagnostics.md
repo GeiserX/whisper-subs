@@ -1,5 +1,6 @@
 ---
-description: How to read WhisperSubs' own diagnostic endpoints, including the API key you need to reach them.
+title: "Diagnostics: check Setup/Status, Queue and fix 401/404"
+description: "Query the Setup/Status, Queue and InjectionStatus JSON endpoints with a Jellyfin API key, diagnose 401/403/404 errors and missing libraries, and report bugs."
 ---
 
 # Diagnostics and the status endpoint
