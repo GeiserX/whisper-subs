@@ -36,7 +36,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 | Method | Path | Returns |
 |---|---|---|
 | GET | `Queue` | The live queue: what is processing, what is left, counts of processed and failed, the last error, the current phase, a per-tier breakdown, how many user requests await approval, the next items in run order, and which worker holds which job. |
-| POST | `Setup/TestAkou` | `{ok, version, presets, bestAvailable, boundLanguages, queueDepth, translates, problems, message}`. Checks an akou server (`GET /v1/server` and `GET /v1/keys/me`) from this server. Takes `{url, key}` as the JSON body. |
+| POST | `Setup/TestAkou` | `{ok, version, presets, bestAvailable, boundLanguages, queueDepth, translates, problems, message}`. Checks an akou server (`GET /v1/server` and `GET /v1/keys/me`) from this server. Takes `{url, key}` as the JSON body. When the URL is empty, invalid or cannot be resolved, the 200 answer has only `ok`, `message` and `problems`. |
 | POST | `Workers/TestConnection` | `{ok, message}`. Posts a short silent WAV to the worker's transcription route to prove reachability, auth and a working transcribe path. Never touches your library. Takes a worker definition as the JSON body. |
 | POST | `Workers/Reload` | Reconciles the running worker pool with the saved configuration and returns the resulting worker count. A just-added worker joins the current drain without a Jellyfin restart. |
 | POST | `RunTask` | Queues the Generate Subtitles scheduled task immediately. |
