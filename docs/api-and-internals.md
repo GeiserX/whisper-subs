@@ -9,7 +9,7 @@ Everything the settings page does, it does over HTTP. This page lists those endp
 
 ## The REST API {#rest-api}
 
-All 44 endpoints live under `/Plugins/WhisperSubs`. Two controllers share that prefix: 39 admin endpoints and 5 user-facing ones.
+All 49 endpoints live under `/Plugins/WhisperSubs`. Two controllers share that prefix: 44 admin endpoints and 5 user-facing ones.
 
 Every admin endpoint needs an administrator token. [Diagnostics](diagnostics.md) covers creating an API key and which header to send. A browser tab sends no credentials, so opening any of these URLs directly returns 401.
 
@@ -36,6 +36,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 | Method | Path | Returns |
 |---|---|---|
 | GET | `Queue` | The live queue: what is processing, what is left, counts of processed and failed, the last error, the current phase, a per-tier breakdown, how many user requests await approval, the next items in run order, and which worker holds which job. |
+| POST | `Setup/TestAkou` | `{ok, version, presets, bestAvailable, boundLanguages, queueDepth, translates, problems, message}`. Checks an akou server (`GET /v1/server` and `GET /v1/keys/me`) from this server. Takes `{url, key}` as the JSON body. |
 | POST | `Workers/TestConnection` | `{ok, message}`. Posts a short silent WAV to the worker's transcription route to prove reachability, auth and a working transcribe path. Never touches your library. Takes a worker definition as the JSON body. |
 | POST | `Workers/Reload` | Reconciles the running worker pool with the saved configuration and returns the resulting worker count. A just-added worker joins the current drain without a Jellyfin restart. |
 | POST | `RunTask` | Queues the Generate Subtitles scheduled task immediately. |
@@ -52,6 +53,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 
 | Method | Path | Returns |
 |---|---|---|
+| GET | `Engines/Status` | What local engines see: GPU render nodes and any multi-GPU/SR-IOV warning, language-detection GPU self-check results, Vulkan device, and the full-model engine gate's limit and running count. |
 | GET | `Setup/Status` | Whether the binary and model are configured and present, with their paths, the detected platform and GPU. |
 | GET | `Setup/Progress` | Progress of the running download, if any. |
 | GET | `Setup/AvailableModels` | The whisper model catalogue offered for download. |
@@ -59,7 +61,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 | GET | `Models` | The `.bin` models already on disk, with size and which one is active. |
 | POST | `Setup/DownloadModel` | 202, download runs in the background. 409 if one is already running. Query: `name`, a catalogue filename. |
 | POST | `Setup/DownloadBinary` | 202. Query: `variant`, defaulting to `cpu`. 400 for a variant not published for the platform. |
-| POST | `Setup/DownloadVadModel` | 202. Fetches the Silero VAD model, roughly 865 KB. |
+| POST | `Setup/DownloadVadModel` | 202. Fetches the Silero VAD model, about 885 KB. |
 | POST | `Setup/Models/{filename}/Activate` | Points the configuration at that model file and saves. |
 | DELETE | `Setup/Models/{filename}` | Deletes a downloaded model. Refuses the active model and the last remaining one. |
 | POST | `Setup/ClearSkipCache` | Deletes the skip cache so the next scheduled run re-checks every item. Returns `{cleared}`. |
@@ -186,7 +188,7 @@ Three JSON files live in the plugin's data folder, which is `/config/data/Whispe
 | `whisper/models/` | Downloaded whisper models, as `.bin` files. The active one is set in the configuration. |
 | `whisper/vad/` | The Silero VAD model, `ggml-silero-v5.1.2.bin`. Kept in its own directory so it is never mistaken for a transcription model. |
 | `whisper/detect/` | The dedicated language-detection model, `ggml-base.bin`. Separate for the same reason. |
-| `vocal-separation/bin/` | The extracted `bs_roformer-cli` and any libraries shipped alongside it. Replaced wholesale on every download on every download, so a stale library from a previous variant cannot linger. |
+| `vocal-separation/bin/` | The extracted `bs_roformer-cli` and any libraries shipped alongside it. Replaced wholesale on every download, so a stale library from a previous variant cannot linger. |
 | `vocal-separation/models/` | The downloaded GGUF vocal-separation model. |
 
 Working files go to the system temp directory and are deleted when the job ends, including on failure and cancellation. Nothing permanent is kept there.

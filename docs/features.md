@@ -132,4 +132,4 @@ The plugin injects a script tag into Jellyfin's `index.html` to add a **Generate
 
 ## REST API
 
-44 endpoints live under `/Plugins/WhisperSubs/`. All of them require authentication. Everything except the five user endpoints (`Requests/Capabilities`, `TranslationTargets`, `Items/{id}/Request`, `Requests/Mine`, `Items/{id}/RequestStatus`) requires a Jellyfin admin. [Diagnostics](diagnostics.md) shows how to call `Setup/Status`, `Queue` and `Setup/InjectionStatus`, which are the three worth capturing when something goes wrong.
+49 endpoints live under `/Plugins/WhisperSubs/`. All of them require authentication. Everything except the five user endpoints (`Requests/Capabilities`, `TranslationTargets`, `Items/{id}/Request`, `Requests/Mine`, `Items/{id}/RequestStatus`) requires a Jellyfin admin. [Diagnostics](diagnostics.md) shows how to call `Setup/Status`, `Queue` and `Setup/InjectionStatus`, which are the three worth capturing when something goes wrong.
