@@ -142,3 +142,194 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Interactive GPU batch transcription calculator */
+.ws-calc {
+  background: var(--md-code-bg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.65rem;
+  padding: 1.1rem 1.2rem;
+  margin: 1rem 0 0.6rem;
+}
+
+.ws-calc__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem 1.1rem;
+}
+
+.ws-calc__field--full {
+  grid-column: 1 / -1;
+}
+
+.ws-calc__label {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin-bottom: 0.35rem;
+  color: var(--md-default-fg-color);
+}
+
+.ws-calc__slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.ws-calc__range {
+  flex: 1;
+  accent-color: var(--md-typeset-a-color);
+  cursor: pointer;
+}
+
+.ws-calc__number,
+.ws-calc__select {
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: 0.4rem;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.78rem;
+  font-family: inherit;
+}
+
+.ws-calc__number {
+  width: 5.2rem;
+  text-align: right;
+}
+
+.ws-calc__select {
+  width: 100%;
+}
+
+.ws-calc__unit {
+  font-size: 0.72rem;
+  color: var(--md-default-fg-color--light);
+  white-space: nowrap;
+}
+
+.ws-calc__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.ws-calc__preset {
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ws-calc__preset:hover,
+.ws-calc__preset--active {
+  border-color: var(--md-typeset-a-color);
+  background: var(--md-accent-fg-color--transparent);
+  color: var(--md-default-fg-color);
+}
+
+.ws-calc__results {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.ws-calc__stat {
+  background: var(--md-default-bg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.5rem;
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.ws-calc__stat--highlight {
+  border-color: var(--md-typeset-a-color);
+}
+
+.ws-calc__stat-label {
+  font-size: 0.68rem;
+  color: var(--md-default-fg-color--light);
+}
+
+.ws-calc__stat-value {
+  font-size: 1.25rem;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--md-default-fg-color);
+}
+
+.ws-calc__stat--highlight .ws-calc__stat-value {
+  color: var(--md-typeset-a-color);
+}
+
+.ws-calc__stat-sub {
+  font-size: 0.66rem;
+  color: var(--md-default-fg-color--light);
+}
+
+.ws-calc__cmd-wrap {
+  margin-top: 0.95rem;
+}
+
+.ws-calc__cmd-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.35rem;
+}
+
+.ws-calc__cmd-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--md-default-fg-color);
+}
+
+.ws-calc__copy-btn {
+  background: transparent;
+  color: var(--md-typeset-a-color);
+  border: 1px solid var(--md-typeset-a-color);
+  border-radius: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ws-calc__copy-btn:hover {
+  background: var(--md-typeset-a-color);
+  color: #1a1a1a;
+}
+
+.ws-calc__pre {
+  margin: 0 !important;
+  padding: 0.7rem 0.85rem;
+  background: var(--md-default-bg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.45rem;
+  overflow-x: auto;
+  font-size: 0.72rem;
+}
+
+.ws-calc__cta-row {
+  margin-top: 0.85rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+@media screen and (max-width: 44.9375em) {
+  .ws-calc__grid,
+  .ws-calc__results {
+    grid-template-columns: 1fr;
+  }
+}

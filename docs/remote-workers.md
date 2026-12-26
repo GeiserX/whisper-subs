@@ -20,6 +20,16 @@ Two rules govern dispatch:
 
 You want the pool when you have a second machine with a real GPU, when the Jellyfin host is a NAS too weak to transcribe (turn **Also use this server as a worker** off and offload entirely), or when you want a backlog to clear in parallel across several boxes.
 
+## GPU batch transcription cost and time calculator
+
+Estimate how long a library backlog takes on a local 4-core CPU versus an hourly GPU worker on **[Vast.ai](https://cloud.vast.ai/?ref_id=452772)**, and generate a ready-to-copy worker startup command for your chosen model.
+
+<div data-ws-gpu-calculator>
+  <noscript>Enable JavaScript to use the interactive GPU batch transcription cost and time calculator.</noscript>
+</div>
+
+<sub>Some links above may be affiliate links — if you use them, the author may earn a small commission at no extra cost to you, which helps keep WhisperSubs maintained. Direct support: [GitHub Sponsors](https://github.com/sponsors/geiserx) · [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).</sub>
+
 !!! note
     The scheduled task runs in two phases and both dispatch across the pool. It first drains queued requests, then sweeps the library. Each phase leases a worker slot per item and starts the next item without waiting for the previous one to finish, so up to the pool's total concurrency runs at once. Manual **Generate** and **Generate All** feed the same dispatcher. Extra workers speed up all of it, including an overnight sweep.
 

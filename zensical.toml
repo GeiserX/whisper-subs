@@ -14,6 +14,7 @@ edit_uri = "edit/main/docs/"
 # .github/scripts/site-check.py after the build.
 strict = true
 extra_css = ["stylesheets/theme.css"]
+extra_javascript = ["javascripts/gpu-calculator.js", "javascripts/outbound-telemetry.js"]
 # Files under docs/ that are not pages. Zensical publishes every file in docs/
 # whether or not it is in the nav, so anything that is not a page must be
 # listed here. A name with a capital letter is a repo-facing note; design/,
