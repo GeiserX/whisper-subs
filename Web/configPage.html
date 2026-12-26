@@ -526,6 +526,16 @@
                         </div>
                     </div>
 
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkShareSubtitlesAcrossSameCutVersions" name="ShareSubtitlesAcrossSameCutVersions" />
+                            <span>Reuse subtitles across same-cut video versions</span>
+                        </label>
+                        <div class="fieldDescription">
+                            When on (recommended), grouped alternate encodes of the same cut (such as a 720p copy alongside a 1080p/4K original with matching runtime, audio languages and edition) are not transcribed separately. Only the primary version is transcribed and its generated .srt files are mirrored next to each same-cut alternate. Different cuts (such as Director's Cut vs. Theatrical) are still transcribed independently.
+                        </div>
+                    </div>
+
                     <h3 style="margin-bottom:0.25em;">Language detection</h3>
                     <div class="fieldDescription" style="margin-bottom:0.75em;">
                         The forced-subtitle pass asks which language each stretch of speech is in, and keeps the stretches that are not in the title's language.
@@ -2821,6 +2831,7 @@
                             page.querySelector('#chkPauseOnPlayback').checked = config.PauseOnPlayback || false;
                             page.querySelector('#chkSkipIfSubtitleExists').checked = config.SkipIfSubtitleExists !== false;
                             page.querySelector('#chkIgnoreForcedSubtitles').checked = config.IgnoreForcedSubtitles !== false;
+                            page.querySelector('#chkShareSubtitlesAcrossSameCutVersions').checked = config.ShareSubtitlesAcrossSameCutVersions !== false;
                             page.querySelector('#selDetectionModel').value = config.DetectLanguageWithTranscriptionModel === true
                                 ? 'transcription' : ((config.DetectionModelPath || '').trim() ? 'custom' : 'small');
                             page.querySelector('#txtDetectionModelPath').value = config.DetectionModelPath || '';
@@ -2918,6 +2929,7 @@
                         config.PauseOnPlayback = page.querySelector('#chkPauseOnPlayback').checked;
                         config.SkipIfSubtitleExists = page.querySelector('#chkSkipIfSubtitleExists').checked;
                         config.IgnoreForcedSubtitles = page.querySelector('#chkIgnoreForcedSubtitles').checked;
+                        config.ShareSubtitlesAcrossSameCutVersions = page.querySelector('#chkShareSubtitlesAcrossSameCutVersions').checked;
                         var engineError = WhisperSubsConfig.readEngineSettings(page, config);
                         if (engineError) {
                             Dashboard.alert(engineError);

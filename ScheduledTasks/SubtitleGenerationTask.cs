@@ -169,6 +169,7 @@ namespace WhisperSubs.ScheduledTasks
 
             var allItems = new List<(BaseItem Item, string LibraryName)>();
             var seenItemIds = new HashSet<Guid>();   // dispatch each item once, even when two libraries reach it
+            var videosById = new Dictionary<Guid, Video>();
             foreach (var libraryId in enabledLibraryIds)
             {
                 var library = _libraryManager.GetItemById(libraryId);
@@ -194,12 +195,82 @@ namespace WhisperSubs.ScheduledTasks
 
                     if (queryItem is Video video)
                     {
+                        // Remember every enumerated video before the HasSubtitles filter so a secondary
+                        // version can still resolve its primary even when the primary already has subs.
+                        videosById[video.Id] = video;
                         if (!needsForced && !needsTranslation && video.HasSubtitles) continue;
                         allItems.Add((video, libraryName));
                     }
                     else if (queryItem is MediaBrowser.Controller.Entities.Audio.Audio)
                     {
                         allItems.Add((queryItem, libraryName));
+                    }
+                }
+            }
+
+            // Identify grouped alternate versions that share the same cut as their primary (e.g. a
+            // 720p encode alongside a 1080p/4K original). Order primaries ahead of their same-cut
+            // alternates rather than dropping alternates upfront: each alternate waits for its
+            // primary (if in flight), mirrors any plugin-owned sidecars from the primary, and then
+            // runs the standard completeness check. That avoids duplicate transcription whenever the
+            // primary has or produces WhisperSubs output, while keeping an alternate eligible when
+            // its primary was skipped only because of embedded subtitles.
+            IReadOnlyDictionary<Guid, Guid> sameCutPrimaryByAlternateId = new Dictionary<Guid, Guid>();
+            if (config.ShareSubtitlesAcrossSameCutVersions && allItems.Count > 0)
+            {
+                var descriptorCache = new Dictionary<Guid, VersionDescriptor>();
+                VersionDescriptor GetDescriptor(Video v)
+                {
+                    if (!descriptorCache.TryGetValue(v.Id, out var desc))
+                    {
+                        desc = SubtitleManager.BuildVersionDescriptor(v);
+                        descriptorCache[v.Id] = desc;
+                    }
+                    return desc;
+                }
+
+                Video? ResolvePrimaryVideo(Guid primaryId)
+                {
+                    if (videosById.TryGetValue(primaryId, out var cached)) return cached;
+                    if (_libraryManager.GetItemById(primaryId) is Video fetched && !string.IsNullOrEmpty(fetched.Path))
+                    {
+                        videosById[primaryId] = fetched;
+                        return fetched;
+                    }
+                    return null;
+                }
+
+                // Only inspect videos that actually declare a PrimaryVersionId so single-version
+                // libraries pay zero stream-lookup overhead.
+                var secondaryCandidates = new List<VersionDescriptor>();
+                foreach (var (item, _) in allItems)
+                {
+                    if (item is Video v && MediaVersionGrouping.ParsePrimaryVersionId(v.PrimaryVersionId).HasValue)
+                    {
+                        secondaryCandidates.Add(GetDescriptor(v));
+                    }
+                }
+
+                if (secondaryCandidates.Count > 0)
+                {
+                    var dedupPlan = MediaVersionGrouping.BuildDeduplicationPlan(
+                        secondaryCandidates,
+                        primaryId =>
+                        {
+                            var pv = ResolvePrimaryVideo(primaryId);
+                            return pv != null ? GetDescriptor(pv) : null;
+                        });
+
+                    if (dedupPlan.SkippedAlternateToPrimaryId.Count > 0)
+                    {
+                        sameCutPrimaryByAlternateId = dedupPlan.SkippedAlternateToPrimaryId;
+                        allItems = MediaVersionGrouping.OrderPrimariesBeforeSameCutAlternates(
+                            allItems,
+                            entry => entry.Item.Id,
+                            sameCutPrimaryByAlternateId);
+                        _logger.LogInformation(
+                            "Deferred {Count} same-cut alternate version(s) behind their primary so subtitles are reused instead of re-transcribed",
+                            sameCutPrimaryByAlternateId.Count);
                     }
                 }
             }
@@ -277,6 +348,7 @@ namespace WhisperSubs.ScheduledTasks
             }
 
             var inFlight = new List<Task>();
+            var inFlightByItemId = new Dictionary<Guid, Task>();
             if (pool.TotalCapacity > 1)
             {
                 _logger.LogInformation("Worker pool allows up to {Capacity} concurrent transcription(s) — sweeping in parallel", pool.TotalCapacity);
@@ -329,6 +401,37 @@ namespace WhisperSubs.ScheduledTasks
                         queue.ReportTaskProgress(null, done, allItems.Count, failed);
                         progress.Report((double)done / allItems.Count * 100);
                         continue;
+                    }
+                }
+
+                // If this item is a same-cut alternate of a primary version, wait for any in-flight
+                // primary transcription to finish and mirror the primary's WhisperSubs sidecars
+                // before probing completeness below. If mirroring satisfies the alternate, it skips
+                // with zero transcription; if the primary had no mirrorable sidecar (e.g. embedded
+                // subtitles only), the alternate stays eligible instead of being left unsubtitled.
+                if (item is Video sameCutAlt && sameCutPrimaryByAlternateId.TryGetValue(sameCutAlt.Id, out var sameCutPrimaryId))
+                {
+                    if (inFlightByItemId.TryGetValue(sameCutPrimaryId, out var primaryTask) && !primaryTask.IsCompleted)
+                    {
+                        try
+                        {
+                            await primaryTask;
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            // Primary failure is already logged and counted by RunSweptItemAsync.
+                        }
+
+                        if (SweepBudgetExhausted()) break;
+                    }
+
+                    if (videosById.TryGetValue(sameCutPrimaryId, out var sameCutPrimaryVid))
+                    {
+                        await manager.MirrorSubtitlesToAlternateAsync(sameCutPrimaryVid, sameCutAlt, cancellationToken);
                     }
                 }
 
@@ -567,7 +670,9 @@ namespace WhisperSubs.ScheduledTasks
                     // v4.1: run the item on its leased worker WITHOUT awaiting it inline, so the producer
                     // can line up the next item on another free worker. The task owns the lease release and
                     // its own failure/progress accounting (Interlocked — it races the producer's skip paths).
-                    inFlight.Add(RunSweptItemAsync(item, lease, playbackHold));
+                    var itemTask = RunSweptItemAsync(item, lease, playbackHold);
+                    inFlight.Add(itemTask);
+                    inFlightByItemId[item.Id] = itemTask;
                     InFlightTasks.PruneCompleted(inFlight);
                 }
                 catch (OperationCanceledException)

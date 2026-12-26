@@ -26,6 +26,7 @@ description: "Features for Jellyfin 10.11+: nine Whisper models, Qwen3-ASR, Cana
 - **Subtitle resume.** An interrupted transcription continues from its last timestamp instead of starting over.
 
 - **Scheduled task with a skip cache.** Daily at 2:00 AM and on startup by default. A persistent skip cache means repeat runs do not re-probe unchanged items.
+- **Same-cut multi-version reuse.** Grouped alternate encodes of the same cut (such as a 720p copy alongside a 1080p/4K original) are not transcribed twice: WhisperSubs transcribes only the primary version and mirrors its `.srt` sidecars to each same-cut alternate, while still transcribing different cuts (such as Director's Cut vs. Theatrical) independently.
 - **Configurable output filenames.** The label and filename template are yours to change.
 
 ## Prerequisites

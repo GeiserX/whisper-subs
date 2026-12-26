@@ -61,6 +61,46 @@ namespace WhisperSubs.Controller
                 Recursive = true
             }).Where(item => !string.IsNullOrEmpty(item.Path)).ToList();
 
+            // When expanding a container (Series/Season), skip same-cut secondary versions so a
+            // manual Generate All does not enqueue both a 1080p original and its 720p encode.
+            if (children.Count > 1 && Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false)
+            {
+                var videosById = children.OfType<Video>().ToDictionary(v => v.Id);
+                var secondaries = videosById.Values
+                    .Where(v => MediaVersionGrouping.ParsePrimaryVersionId(v.PrimaryVersionId).HasValue)
+                    .Select(SubtitleManager.BuildVersionDescriptor)
+                    .ToList();
+
+                if (secondaries.Count > 0)
+                {
+                    var descriptorCache = new Dictionary<Guid, VersionDescriptor>();
+                    // Only resolve primaries that are themselves part of this container expansion so a
+                    // container request never drops an alternate whose primary is outside the container.
+                    var plan = MediaVersionGrouping.BuildDeduplicationPlan(
+                        secondaries,
+                        primaryId =>
+                        {
+                            if (!descriptorCache.TryGetValue(primaryId, out var desc))
+                            {
+                                if (!videosById.TryGetValue(primaryId, out var pv) || string.IsNullOrEmpty(pv.Path))
+                                {
+                                    return null;
+                                }
+                                desc = SubtitleManager.BuildVersionDescriptor(pv);
+                                descriptorCache[primaryId] = desc;
+                            }
+                            return desc;
+                        });
+
+                    if (plan.SkippedAlternateToPrimaryId.Count > 0)
+                    {
+                        children = children
+                            .Where(item => !plan.SkippedAlternateToPrimaryId.ContainsKey(item.Id))
+                            .ToList();
+                    }
+                }
+            }
+
             // If this IS a leaf item itself, include it directly.
             if (children.Count == 0
                 && !string.IsNullOrEmpty(parent.Path)
