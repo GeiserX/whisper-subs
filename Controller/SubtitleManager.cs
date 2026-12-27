@@ -688,7 +688,7 @@ namespace WhisperSubs.Controller
                 if (siblings.Length == 0 || !WhisperLanguages.Accepts(pass.Language)
                     || !(pass.Template.Contains("{.type}") || pass.Template.Contains("{type}"))) return default;
                 var ownDirs = GeneratedArtifactDirectories(item, Path.GetDirectoryName(mediaPath));
-                if (pass.Paths(mediaPath, ownDirs).Any(File.Exists)) return (GenerationOutcome.Skipped, null);
+                if (pass.Paths(mediaPath, ownDirs).Any(File.Exists)) return default;   // the normal pass decides about its own file
                 if (pass.Type == "forced" && ownDirs.Any(dir => NoForeignMarkerHolds(
                     RebaseFilename(Path.ChangeExtension(mediaPath, $".{pass.Language}.forced.noforeignlang"), dir),
                     Plugin.Instance?.Configuration?.UncoveredForcedLines ?? UncoveredForcedLineAction.Whisper))) return (GenerationOutcome.Skipped, null);
@@ -739,7 +739,7 @@ namespace WhisperSubs.Controller
             BaseItem item, ISubtitleProvider provider, string lang,
             string mediaPath, bool force, CancellationToken cancellationToken,
             double continueFromSeconds = -1, string? heldCueText = null, double heldCueDurationSeconds = 0,
-            string? resolvedLanguage = null, ITranslationTargetEngines? targetEngines = null)
+            string? resolvedLanguage = null, ITranslationTargetEngines? targetEngines = null, bool reuse = true)
         {
             // A Qwen3-ASR or akou row on a server without Whisper cannot take a language Qwen3-ASR lacks:
             // another worker in the pool takes the title, and with none it is skipped before any audio is extracted.
@@ -785,12 +785,14 @@ namespace WhisperSubs.Controller
                 return (GenerationOutcome.Skipped, null);
             }
 
-            if (existingSrtPath is null && continueFromSeconds < 0)
+            var resumesSibling = false;
+            if (reuse && existingSrtPath is null && continueFromSeconds < 0)
             {
                 var (outcome, partial) = await TryReuseAsync(item, mediaPath, new SameCut(template, label, lang, "", lang), force, cancellationToken, srtPath);
                 if (outcome.HasValue) return (outcome.Value, null);
                 if (partial != null)
                 {
+                    resumesSibling = true;
                     existingSrt = partial;
                     resumeOffsetSeconds = WhisperProvider.ParseLastSrtTimestamp(partial);
                     existingEntryCount = WhisperProvider.CountSrtEntries(partial);
@@ -980,6 +982,13 @@ namespace WhisperSubs.Controller
             {
                 _logger.LogWarning("{ItemName}: {Message}", item.Name, ex.Message);
                 return (GenerationOutcome.Skipped, ex);
+            }
+            catch (Exception ex) when (resumesSibling && !File.Exists(srtPath))
+            {
+                // Some engines fail on the silence after the last line. Without the copy, this version is made as usual.
+                _logger.LogWarning("Could not finish the subtitle of another version for {ItemName} [{Language}], so all of it is transcribed: {Reason}", item.Name, lang, ex.Message);
+                return await GenerateFullSubtitleForLanguageAsync(item, provider, lang, mediaPath, force, cancellationToken,
+                    resolvedLanguage: resolvedLanguage, targetEngines: targetEngines, reuse: false);
             }
             catch (Exception ex)
             {

@@ -4,6 +4,7 @@ using MediaBrowser.Controller.Providers;
 using WhisperSubs.Providers;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Dto;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using WhisperSubs.Configuration;
@@ -27,7 +28,8 @@ public class SameCutTests : IDisposable
     private readonly ILibraryManager _original = BaseItem.LibraryManager;
     private readonly TestManager _manager;
 
-    private sealed class TestManager(ILibraryManager library) : SubtitleManager(library, NullLogger<SubtitleManager>.Instance)
+    private sealed class TestManager(ILibraryManager library, ILogger<SubtitleManager>? logger = null)
+        : SubtitleManager(library, logger ?? NullLogger<SubtitleManager>.Instance)
     {
         public Func<string, int, double?> Start = (_, _) => 0;
         internal override Task<double?> ProbeAudioStartAsync(string path, int index, CancellationToken token)
@@ -409,6 +411,34 @@ public class SameCutTests : IDisposable
         Assert.False(File.Exists(Full.Target(target.Path)));
     }
 
+    // An engine can fail on the silence after the last line. The copy must not cost this version its subtitle.
+    // The media here is empty, so each attempt fails: what counts is that a second one follows, without the copy.
+    [Fact]
+    public async Task WhenTheRestOfACopyFails_TheWholeTitleIsTranscribed()
+    {
+        var (source, target) = Pair();
+        File.WriteAllText(Full.Target(source.Path), Early);
+        var log = new Mock<ILogger<SubtitleManager>>();
+        await Assert.ThrowsAnyAsync<Exception>(() => new TestManager(_library.Object, log.Object)
+            .GenerateSubtitleAsync(target, Mock.Of<ISubtitleProvider>(), "en", default));
+
+        int Logged(string text) => log.Invocations.Count(i => i.Arguments[2]?.ToString()?.Contains(text) == true);
+        Assert.Equal(1, Logged("all of it is transcribed"));
+        Assert.Equal(1, Logged("Error generating full subtitle"));
+        Assert.Equal(1, Logged("Reusing "));
+        Assert.False(File.Exists(Full.Target(target.Path)));
+    }
+
+    [Fact]
+    public async Task ItsOwnFileIsLeftToTheNormalPass()
+    {
+        var (source, target) = Pair();
+        File.WriteAllText(Full.Target(source.Path), Late);
+        File.WriteAllText(Full.Target(target.Path), Early);
+        Assert.Equal(default, await _manager.TryReuseAsync(target, target.Path, Full, false, default));
+        Assert.Equal(Early, File.ReadAllText(Full.Target(target.Path)));
+    }
+
     [Theory]
     [InlineData(0.0, 0.0, true)]
     [InlineData(1.0, 1.05, true)]
@@ -529,8 +559,7 @@ public class SameCutTests : IDisposable
         Assert.Equal(Late, File.ReadAllText(old));
         Assert.False(File.Exists(Full.Target(target.Path)));
         File.WriteAllText(output, "edited");
-        Assert.Equal(SubtitleManager.GenerationOutcome.Skipped,
-            (await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         Assert.Equal("edited", File.ReadAllText(output));
     }
 
