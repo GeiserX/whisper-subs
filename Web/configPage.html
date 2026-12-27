@@ -72,6 +72,7 @@
                             <span>Download</span>
                         </button>
                     </div>
+                    <div id="engineFallbackNote" class="fieldDescription" style="margin-top:0.4em; color:#CC7B19; display:none;"></div>
                     <div id="engineGpuHint" class="fieldDescription" style="margin-top:0.4em;"></div>
                 </div>
 
@@ -147,6 +148,7 @@
                                     <span>Download</span>
                                 </button>
                             </div>
+                            <div id="qwen3FallbackNote" class="fieldDescription" style="margin-top:0.4em; color:#CC7B19; display:none;"></div>
                             <div id="qwen3VariantDescription" class="fieldDescription" style="margin-top:0.4em;"></div>
                             <div class="fieldDescription" style="margin-top:0.4em;">Shared with the Canary targets under Translation: one binary serves both. On an integrated GPU the CPU build was the fastest in testing.</div>
                         </div>
@@ -250,6 +252,7 @@
                             <span>Download</span>
                         </button>
                     </div>
+                    <div id="roformerFallbackNote" class="fieldDescription" style="margin-top:0.4em; color:#CC7B19; display:none;"></div>
                     <div id="roformerGpuHint" class="fieldDescription" style="margin-top:0.4em;"></div>
                 </div>
 
@@ -730,6 +733,7 @@
                                         <span>Download</span>
                                     </button>
                                 </div>
+                                <div id="crispasrFallbackNote" class="fieldDescription" style="margin-top:0.4em; color:#CC7B19; display:none;"></div>
                                 <div id="crispasrVariantDescription" class="fieldDescription" style="margin-top:0.4em;"></div>
                             </div>
 
@@ -1286,6 +1290,7 @@
                             console.error('WhisperSubs: engine status check failed', err);
                             var text = document.querySelector('#engineBinaryText');
                             var hint = document.querySelector('#engineGpuHint');
+                            WhisperSubsConfig.showFallbackNote('#engineFallbackNote', {});
                             if (text) { text.textContent = 'Status unavailable'; }
                             if (hint) {
                                 hint.textContent = 'Could not read the engine status from the server (' +
@@ -1296,7 +1301,16 @@
                         });
                 },
 
+                // Says that another build than the chosen one is installed, and why. The server writes the text.
+                showFallbackNote: function (id, status) {
+                    var note = document.querySelector(id);
+                    if (!note) return;
+                    note.textContent = (status.BinaryFound && status.FallbackNote) || '';
+                    note.style.display = note.textContent ? '' : 'none';
+                },
+
                 renderBinaryStatus: function (status) {
+                    WhisperSubsConfig.showFallbackNote('#engineFallbackNote', status);
                     var icon = document.querySelector('#engineBinaryIcon');
                     var text = document.querySelector('#engineBinaryText');
                     if (status.BinaryFound && !status.BinaryFoundInPath) {
@@ -1304,7 +1318,8 @@
                         icon.style.color = '#52B54B';
                         // Split on BOTH separators — a Windows path (D:\Whisper\whisper-cli.exe) has no
                         // '/' at all, so splitting on '/' alone rendered the entire path here. (Issue #149.)
-                        text.textContent = status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
+                        text.textContent = status.InstalledVariantName ? 'Installed: ' + status.InstalledVariantName
+                            : status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
                         // The download URL is version-pinned and the plugin never silently replaces a
                         // binary already on disk, so a build from a superseded release stays forever
                         // unless the admin is told. Advisory only, never automatic (issue #176).
@@ -1810,6 +1825,7 @@
                             if (!WhisperSubsConfig.isRoformerPageActive(generation)) return;
                             console.error('WhisperSubs: vocal-separation status check failed', err);
                             var text = document.querySelector('#roformerBinaryText');
+                            WhisperSubsConfig.showFallbackNote('#roformerFallbackNote', {});
                             if (text) { text.textContent = 'Status unavailable'; }
                         });
                 },
@@ -1817,10 +1833,12 @@
                 renderRoformerBinaryStatus: function (status) {
                     var icon = document.querySelector('#roformerBinaryIcon');
                     var text = document.querySelector('#roformerBinaryText');
+                    WhisperSubsConfig.showFallbackNote('#roformerFallbackNote', status);
                     if (status.BinaryFound) {
                         icon.innerHTML = '&#9745;';
                         icon.style.color = '#52B54B';
-                        text.textContent = status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
+                        text.textContent = (status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed')
+                            + (status.InstalledVariantName ? ' (' + status.InstalledVariantName + ')' : '');
                     } else {
                         icon.innerHTML = '&#9744;';
                         icon.style.color = '#CC7B19';
@@ -2155,6 +2173,8 @@
                             // No catalog, so no checkboxes this visit: saving keeps the loaded selection.
                             WhisperSubsConfig.clearTranslationTargets();
                             var text = document.querySelector('#crispasrBinaryText');
+                            WhisperSubsConfig.showFallbackNote('#crispasrFallbackNote', {});
+                            WhisperSubsConfig.showFallbackNote('#qwen3FallbackNote', {});
                             if (text) { text.textContent = 'Status unavailable'; }
                             var qwen3Text = document.querySelector('#qwen3BinaryText');
                             if (qwen3Text) { qwen3Text.textContent = 'Status unavailable'; }
@@ -2176,14 +2196,15 @@
                     var text = document.querySelector('#qwen3EngineText');
                     var binIcon = document.querySelector('#qwen3BinaryIcon');
                     var binText = document.querySelector('#qwen3BinaryText');
+                    WhisperSubsConfig.showFallbackNote('#qwen3FallbackNote', status);
                     if (!icon || !text || !binIcon || !binText) return;
 
                     if (status.BinaryFound) {
                         binIcon.innerHTML = '&#9745;';
                         binIcon.style.color = '#52B54B';
                         var name = status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
-                        binText.textContent = name + (status.InstalledVersion ? ' ' + status.InstalledVersion : '')
-                            + (status.InstalledVariant ? ' (' + status.InstalledVariant + ')' : '');
+                        binText.textContent = name + (status.InstalledVariantName
+                            ? (status.InstalledVersion ? ' ' + status.InstalledVersion : '') + ' (' + status.InstalledVariantName + ')' : '');
                     } else {
                         binIcon.innerHTML = '&#9744;';
                         binIcon.style.color = '#CC7B19';
@@ -2327,12 +2348,13 @@
                 renderCrispAsrBinaryStatus: function (status) {
                     var icon = document.querySelector('#crispasrBinaryIcon');
                     var text = document.querySelector('#crispasrBinaryText');
+                    WhisperSubsConfig.showFallbackNote('#crispasrFallbackNote', status);
                     if (status.BinaryFound) {
                         icon.innerHTML = '&#9745;';
                         icon.style.color = '#52B54B';
                         var name = status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
-                        text.textContent = name + (status.InstalledVersion ? ' ' + status.InstalledVersion : '')
-                            + (status.InstalledVariant ? ' (' + status.InstalledVariant + ')' : '');
+                        text.textContent = name + (status.InstalledVariantName
+                            ? (status.InstalledVersion ? ' ' + status.InstalledVersion : '') + ' (' + status.InstalledVariantName + ')' : '');
                     } else {
                         icon.innerHTML = '&#9744;';
                         icon.style.color = '#CC7B19';

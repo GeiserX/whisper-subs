@@ -503,17 +503,19 @@ public class RoformerSetupSafetyTests
 
             var missingLibrary = CreateShellScript(root,
                 "printf 'error while loading shared libraries: libmissing.so.1: not found\\n' >&2\nexit 127\n");
-            var missingError = service.ValidateBinary(missingLibrary, "cpu");
+            var missingError = service.ValidateBinary(missingLibrary, "cpu")?.ToString();
             Assert.Contains("Missing libmissing.so.1", missingError);
             Assert.Contains("Install it", missingError);
 
             var crash = CreateShellScript(root, "exit 134\n");
-            Assert.Contains("crashed on launch (exit 134)", service.ValidateBinary(crash, "vulkan"));
+            var crashError = service.ValidateBinary(crash, "vulkan")?.ToString();
+            Assert.Contains("crashed on launch (exit 134)", crashError);
+            Assert.DoesNotContain("Falling back", crashError);
 
             var generic = CreateShellScript(root, "printf 'bad option' >&2\nexit 9\n");
-            Assert.Contains("exited with code 9: bad option", service.ValidateBinary(generic, "cpu"));
+            Assert.Contains("exited with code 9: bad option", service.ValidateBinary(generic, "cpu")?.ToString());
 
-            var startFailure = service.ValidateBinary(Path.Combine(root, "missing-cli"), "cpu");
+            var startFailure = service.ValidateBinary(Path.Combine(root, "missing-cli"), "cpu")?.ToString();
             Assert.Contains("Could not launch bs_roformer-cli", startFailure);
         }
         finally

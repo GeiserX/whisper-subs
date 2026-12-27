@@ -194,12 +194,12 @@ public class CrispAsrSetupServiceTests
     public void DescribeProbeFailure_MissingLibrary_NamesItAndSuggestsCpuForGpuBuilds()
     {
         var gpu = CrispAsrSetupService.DescribeProbeFailure(127,
-            "crispasr: error while loading shared libraries: libvulkan.so.1: cannot open shared object file", "vulkan", "--help");
+            "crispasr: error while loading shared libraries: libvulkan.so.1: cannot open shared object file", "vulkan", "--help")?.ToString();
         Assert.NotNull(gpu);
         Assert.StartsWith("Missing libvulkan.so.1.", gpu);
         Assert.Contains("Try the CPU variant", gpu);
 
-        var cpu = CrispAsrSetupService.DescribeProbeFailure(127, "", "cpu", "--help");
+        var cpu = CrispAsrSetupService.DescribeProbeFailure(127, "", "cpu", "--help")?.ToString();
         Assert.NotNull(cpu);
         Assert.StartsWith("Missing a shared library.", cpu);
         Assert.DoesNotContain("Try the CPU variant", cpu);
@@ -211,7 +211,7 @@ public class CrispAsrSetupServiceTests
     [InlineData(135)]
     public void DescribeProbeFailure_Crash_NamesTheProbe(int exitCode)
     {
-        var message = CrispAsrSetupService.DescribeProbeFailure(exitCode, "", "cpu", "a Canary inference on silence");
+        var message = CrispAsrSetupService.DescribeProbeFailure(exitCode, "", "cpu", "a Canary inference on silence")?.ToString();
         Assert.NotNull(message);
         Assert.Contains($"crashed during a Canary inference on silence (exit {exitCode})", message);
     }
@@ -220,12 +220,12 @@ public class CrispAsrSetupServiceTests
     public void DescribeProbeFailure_OtherExit_KeepsTheTailOfStderr()
     {
         var stderr = new string('x', 600) + "ggml_vulkan: no devices found";
-        var message = CrispAsrSetupService.DescribeProbeFailure(1, stderr, "vulkan", "a Canary inference on silence");
+        var message = CrispAsrSetupService.DescribeProbeFailure(1, stderr, "vulkan", "a Canary inference on silence")?.ToString();
         Assert.NotNull(message);
         Assert.StartsWith("crispasr failed a Canary inference on silence with exit code 1: ", message);
         Assert.EndsWith("ggml_vulkan: no devices found", message);
 
-        Assert.Equal("crispasr failed --help with exit code 2.", CrispAsrSetupService.DescribeProbeFailure(2, null, "cpu", "--help"));
+        Assert.Equal("crispasr failed --help with exit code 2.", CrispAsrSetupService.DescribeProbeFailure(2, null, "cpu", "--help")?.ToString());
     }
 
     [Theory]

@@ -25,7 +25,7 @@ Skip this part if WhisperSubs is already on your server.
 Open **Dashboard → Plugins → WhisperSubs** and expand **Transcribe on this server instead (optional)**. If you connect an akou server or another worker, you can skip this part. The **Whisper Engine** section has two panels you need, *whisper-cli Binary* and *Language Models*, and a third, *Transcription engine*, that you can leave on Whisper (it swaps in [Qwen3-ASR](../configuration.md#transcription-engine-experimental), experimental). Each shows an empty orange box until it is satisfied, then a green checked box.
 
 1. **Pick a variant.** The dropdown in the binary panel comes preselected with the variant the plugin recommends after looking at your GPU devices and the libraries present on the system. Take that recommendation unless you have a reason not to. [Variant requirements](#variants) explains the options.
-2. **Download the binary.** The plugin fetches it from this project's GitHub release matching the installed plugin version, then launches it once to check it actually runs. If it fails to launch, the plugin retries automatically with a more compatible variant, ending at `noavx`, which has no external library dependencies at all.
+2. **Download the binary.** The plugin fetches it from this project's GitHub release matching the installed plugin version, then launches it once to check it actually runs. If it fails to launch, the plugin retries automatically with a more compatible variant, ending at `noavx`, which has no external library dependencies at all. The panel names the build that is installed. If it is not the one you chose, a note under the dropdown says why.
 3. **Download a model.** This is the second, separate download, from Hugging Face. The default is **Large V3 Turbo (Q5)**, about 574 MB, and it suits most libraries. If you want the English translation feature, pick a non-turbo model instead: the turbo models were fine-tuned without the translate task and return the source language rather than English.
 4. **Install any missing libraries.** If the binary panel reports a missing shared library, see [Docker setup](#docker-setup) below.
 
@@ -196,7 +196,7 @@ Vulkan and CUDA are not published for every platform:
 | Linux arm64 | CPU only |
 | macOS (Intel and Apple silicon) | CPU only, which uses Apple Metal when available |
 
-The GPU variants are experimental. Setup verifies that the CLI launches, but cannot prove real GPU inference works; a failure at that point falls back to CPU.
+The GPU variants are experimental. Setup verifies that the CLI launches, but cannot prove real GPU inference works; a failure at that point falls back to CPU. If the CLI does not launch, setup installs the CPU build and the panel says why.
 
 ### Docker setup for vocal separation
 
@@ -281,7 +281,11 @@ The `cpu`, `vulkan`, `cuda12` and `rocm` builds use OpenMP for threading. Instal
 apt install libgomp1
 ```
 
-Or switch to the matching `*-noavx` variant, which does not need it. The plugin also makes that switch on its own when the `cpu` build fails to launch.
+Or switch to the matching `*-noavx` variant, which does not need it. The plugin also makes that switch on its own when the `cpu` build fails to launch. The binary panel then shows a note:
+
+> You chose CPU Only. It does not start on this server: missing libgomp.so.1. CPU (Compatibility) was installed instead. To use CPU Only, install libgomp1 in the container (apt install libgomp1) and download it again.
+
+You can leave it like that, because the compatibility build works. The note stays until a later download needs no replacement.
 
 ### "Missing libvulkan.so.1"
 
