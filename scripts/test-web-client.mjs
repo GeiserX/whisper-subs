@@ -18,7 +18,7 @@ function element() {
     setAttribute() {},
     addEventListener(type, fn) { el.listeners[type] = fn; },
     appendChild(child) { child.parentNode = el; el.children.push(child); },
-    insertAdjacentElement(_where, other) { el.parentNode?.appendChild(other); },
+    insertAdjacentElement(where, other) { (where === 'afterbegin' ? el : el.parentNode).appendChild(other); },
     querySelector(selector) {
       if (selector === '.detailButton-icon-text') return (el.label ??= element());
       return el.children.find(c => c.className.split(' ').includes(selector.slice(1))) ?? null;
@@ -29,9 +29,10 @@ function element() {
 
 /** Loads the script into a page with no body, no ApiClient and nobody signed in. */
 function loadPage() {
-  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), user: null, failCapabilities: false };
+  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), content: element(), itemType: 'Movie', adminAnswer: null, user: null, failCapabilities: false };
   const observers = [];
   const window = {
+    innerWidth: 1920,
     location: { hash: '#/details?id=item1' },
     addEventListener() {},
   };
@@ -39,7 +40,10 @@ function loadPage() {
     body: null,
     addEventListener() {},
     createElement: element,
-    querySelector: () => ({ querySelector: s => (s === '.detailPagePrimaryContent' ? null : page.row) }),
+    querySelector: () => ({ querySelector: selector => {
+      if (selector === '.detailPagePrimaryContent') return page.content;
+      return selector === '.btnWhisperSubsTranslate' ? page.list() : page.row;
+    } }),
   };
   const context = createContext({
     window, document, URLSearchParams,
@@ -68,8 +72,8 @@ function loadPage() {
   page.addApiClient = () => {
     window.ApiClient = context.ApiClient = {
       getCurrentUserId: () => page.user?.Id ?? null,
-      getCurrentUser: async () => page.user,
-      getItem: async () => ({ MediaType: 'Video' }),
+      getCurrentUser: async () => { const user = page.user; await page.adminAnswer; return user; },
+      getItem: async () => ({ Type: page.itemType }),
       getUrl: path => path,
       ajax: async ({ url }) => {
         page.requests.push(url);
@@ -86,13 +90,15 @@ function loadPage() {
   };
   page.signIn = (id, admin) => { page.user = { Id: id, Policy: { IsAdministrator: admin } }; };
   /** Jellyfin renders an item page: new button row, then a DOM mutation. */
-  page.openItem = async () => {
+  page.openItem = async (width = 1920) => {
+    window.innerWidth = width;
     page.row = element();
+    page.content = element();
     for (const o of observers) o.callback([]);
     await page.tick();
   };
   page.button = () => page.row.querySelector('.btnWhisperSubsDetail');
-  page.list = () => page.row.querySelector('.btnWhisperSubsTranslate');
+  page.list = () => page.row.querySelector('.btnWhisperSubsTranslate') ?? page.content.querySelector('.btnWhisperSubsTranslate');
 
   runInContext(source, context, { filename: 'Web/whisperSubs.js' });
   return page;
@@ -144,6 +150,37 @@ const tests = {
     page.signIn('viewer', false);
     await page.openItem();
     assert.equal(page.button()?.label.textContent, 'Request Subs');
+  },
+
+  async 'an answer for the user who just signed out is dropped'() {
+    const page = await signedInPage('viewer', false);
+    let answer;
+    page.adminAnswer = new Promise(resolve => { answer = resolve; });
+    page.signIn('admin', true);
+    await page.openItem();
+    page.signIn('viewer', false);
+    answer();
+    await page.tick();
+    assert.equal(page.button(), null, 'the viewer got the admin button');
+  },
+
+  async 'only item types the server accepts get controls'() {
+    const page = await signedInPage('admin', true);
+    for (const [type, button, list] of [['Series', true, true], ['Audio', true, false], ['Person', false, false], ['BoxSet', false, false], ['Program', false, false]]) {
+      page.itemType = type;
+      await page.openItem();
+      assert.deepEqual([!!page.button(), !!page.list()], [button, list], type);
+    }
+  },
+
+  async 'the message never sits in the title row, and in a narrow window neither does the list'() {
+    const page = await signedInPage('admin', true);
+    for (const [width, listInRow] of [[1920, true], [768, false]]) {
+      await page.openItem(width);
+      assert.equal(!!page.row.querySelector('.btnWhisperSubsTranslate'), listInRow, `${width} px`);
+      assert.ok(page.list(), `no list at ${width} px`);
+      assert.ok(page.content.querySelector('.whisperSubsTranslateStatus'), `no message area at ${width} px`);
+    }
   },
 
   async 'a failed capabilities lookup is asked again on the next item'() {

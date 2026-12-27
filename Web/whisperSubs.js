@@ -74,11 +74,15 @@
     //   'user'  → Request Subtitles (submits a request, subject to approval/quota)
     //   'none'  → nothing to show
     function resolveMode() {
+        var id = currentUser();
         return checkAdmin().then(function (admin) {
             if (admin) return { mode: 'admin' };
             return getCapabilities().then(function (c) {
                 return { mode: (c && c.enabled) ? 'user' : 'none' };
             });
+        }).then(function (info) {
+            // Somebody else signed in while the server was answering: this is not their answer.
+            return id === currentUser() ? info : { mode: 'none' };
         }).catch(function () { return { mode: 'none' }; });
     }
 
@@ -159,27 +163,30 @@
         });
     }
 
-    // Whether the server translates this item: a movie, episode or other video, a season or a series.
-    // Collections, albums, people and folders get no list, since the server would refuse the pick. Any
-    // lookup error answers no, so the list is left out rather than offered where it cannot work.
-    function isTranslatableItem(itemId) {
+    // What the server accepts for this item, as in MediaItemResolver: 'video' can be transcribed and
+    // translated, 'audio' only transcribed (lyrics). People, collections, playlists, live TV and folders
+    // are neither, and get no controls. A failed lookup answers null too, and the next render asks again.
+    var ITEM_KINDS = {
+        Movie: 'video', Episode: 'video', Video: 'video', MusicVideo: 'video', Trailer: 'video',
+        Series: 'video', Season: 'video',
+        Audio: 'audio', AudioBook: 'audio', MusicAlbum: 'audio'
+    };
+    function getItemKind(itemId) {
         try {
             return ApiClient.getItem(ApiClient.getCurrentUserId(), itemId).then(function (item) {
-                return !!item && (item.MediaType === 'Video' || item.Type === 'Series' || item.Type === 'Season');
-            }).catch(function () { return false; });
+                return (item && ITEM_KINDS[item.Type]) || null;
+            }).catch(function () { return null; });
         } catch (e) {
-            return Promise.resolve(false);
+            return Promise.resolve(null);
         }
     }
 
     // "Translate into…" next to the Subtitles button. Native <select>; option labels and every status
     // message go through textContent.
-    function injectTranslateControl(page, row, anchor, mode, itemId) {
-        Promise.all([getTranslationTargets(), isTranslatableItem(itemId)]).then(function (found) {
-            var targets = found[0];
-            if (!found[1]) return;
+    function injectTranslateControl(page, anchor, mode, itemId) {
+        getTranslationTargets().then(function (targets) {
             if (!targets || targets.length === 0) return;
-            if (row.querySelector('.btnWhisperSubsTranslate')) return; // guard against a double inject
+            if (page.querySelector('.btnWhisperSubsTranslate')) return; // guard against a double inject
 
             var select = document.createElement('select');
             select.className = 'btnWhisperSubsTranslate detailButton';
@@ -219,19 +226,21 @@
                 });
             });
 
-            if (anchor && anchor.parentNode === row) {
-                anchor.insertAdjacentElement('afterend', select);
-            } else {
-                row.appendChild(select);
-            }
-            row.style.flexWrap = 'wrap'; // a phone is too narrow for the buttons and the list on one line
-
             // The message goes under the title bar, not in the button row: a long text there takes all the
-            // width and squeezes the item's title to nothing (issue #259).
+            // width and squeezes the item's title to nothing (issue #259). In a narrow window the list alone
+            // does the same, so it goes there too.
             var content = page.querySelector('.detailPagePrimaryContent');
             if (content) {
                 content.insertAdjacentElement('afterbegin', status);
+            }
+            if (content && window.innerWidth < 1000) {
+                select.style.display = 'block';
+                select.style.margin = '0 0 1em';
+                content.insertAdjacentElement('afterbegin', select);
             } else {
+                anchor.insertAdjacentElement('afterend', select);
+            }
+            if (!content) {
                 select.insertAdjacentElement('afterend', status);
             }
         });
@@ -419,8 +428,9 @@
 
             if (row.querySelector('.btnWhisperSubsDetail')) return;
 
-            resolveMode().then(function (info) {
-                if (info.mode === 'none') return;
+            Promise.all([getItemKind(itemId), resolveMode()]).then(function (found) {
+                var kind = found[0], info = found[1];
+                if (!kind || info.mode === 'none') return;
                 if (row.querySelector('.btnWhisperSubsDetail')) return; // re-check after async
 
                 var label = info.mode === 'admin' ? 'Subtitles' : 'Request Subs';
@@ -448,7 +458,7 @@
                 });
 
                 row.appendChild(btn);
-                injectTranslateControl(page, row, btn, info.mode, itemId);
+                if (kind === 'video') injectTranslateControl(page, btn, info.mode, itemId);
 
                 // For a user, reflect any existing active request on the button (persistent feedback).
                 if (info.mode === 'user') {
