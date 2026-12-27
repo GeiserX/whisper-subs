@@ -63,6 +63,17 @@ namespace WhisperSubs.Controller
         /// </summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Target { get; set; }
+
+        /// <summary>
+        /// The queue jobs this approved request still waits for (<see cref="SubtitleQueueService.IdentityKey(SubtitleWorkItem)"/>).
+        /// Null until it is approved, and in requests.json written by versions that did not record it.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? Jobs { get; set; }
+
+        /// <summary>Whether one of its jobs has failed; the request then closes as Failed.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool JobFailed { get; set; }
     }
 
     /// <summary>Result of attempting to create a request.</summary>
@@ -107,12 +118,12 @@ namespace WhisperSubs.Controller
         private readonly List<SubtitleRequest> _requests = new();
         private bool _restored;
 
+        // Requests read back from disk in state Queued. See TakeInterrupted.
+        private readonly HashSet<string> _interrupted = new();
+
         // Terminal requests older than this are pruned on write to bound growth (kept well beyond any
         // realistic quota window so they never affect a live quota count).
         private const int TerminalRetentionDays = 30;
-
-        /// <summary>How long after approval a request may be settled. See <see cref="Settle"/>.</summary>
-        internal static readonly TimeSpan SettleGrace = TimeSpan.FromSeconds(30);
 
         internal SubtitleRequestStore() { }
 
@@ -240,25 +251,64 @@ namespace WhisperSubs.Controller
         }
 
         /// <summary>
-        /// Moves approved requests whose work is over to Completed or Failed, so they stop counting as active.
-        /// <paramref name="outcomeOf"/> gives a request's outcome, or null while it still has work; it runs
-        /// outside the lock. A request approved less than <see cref="SettleGrace"/> ago is left alone: it is
-        /// marked Queued just before its items enter the queue.
+        /// Records the jobs an approved request waits for. Called before they are queued, so none can end
+        /// unnoticed. With no job there is nothing to make, and the request closes as Failed.
         /// </summary>
-        /// <param name="userId">Only this user's requests; null for everyone's.</param>
-        internal int Settle(Func<SubtitleRequest, RequestState?> outcomeOf, long nowTicks, string? userId = null)
+        internal void TrackJobs(string id, IEnumerable<string> jobs, long nowTicks)
         {
-            List<SubtitleRequest> approved;
             lock (_gate)
             {
                 EnsureRestoredLocked();
-                approved = _requests.Where(r => r.State == RequestState.Queued
-                    && (userId == null || r.UserId == userId)
-                    && nowTicks - r.UpdatedTicks >= SettleGrace.Ticks).ToList();
+                var r = _requests.FirstOrDefault(x => x.Id == id && x.State == RequestState.Queued);
+                if (r == null) return;
+                r.Jobs = jobs.Distinct().ToList();
+                r.JobFailed = r.Jobs.Count == 0;
+                CloseIfDoneLocked(r, nowTicks);
+                Persist();
             }
+        }
 
-            return approved.Count(r => outcomeOf(r) is { } outcome
-                && TryTransition(r.Id, RequestState.Queued, outcome, nowTicks, out _));
+        /// <summary>
+        /// A job left the queue for good. Every request that waited for it moves on, and one with no job left
+        /// closes, so it stops counting toward the active caps.
+        /// </summary>
+        internal void JobEnded(string job, bool failed)
+        {
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                var changed = false;
+                foreach (var r in _requests)
+                {
+                    if (r.State != RequestState.Queued || r.Jobs?.Remove(job) != true) continue;
+                    r.JobFailed |= failed;
+                    CloseIfDoneLocked(r, DateTime.UtcNow.Ticks);
+                    changed = true;
+                }
+                if (changed) Persist();
+            }
+        }
+
+        private static void CloseIfDoneLocked(SubtitleRequest r, long nowTicks)
+        {
+            if (r.Jobs!.Count > 0) return;
+            r.State = r.JobFailed ? RequestState.Failed : RequestState.Completed;
+            r.UpdatedTicks = nowTicks;
+        }
+
+        /// <summary>
+        /// The approved requests that were still open when Jellyfin last stopped, once per start. Their jobs
+        /// are queued again: the queue may have lost them, and versions before 4.18.1 never closed a request.
+        /// </summary>
+        internal List<SubtitleRequest> TakeInterrupted()
+        {
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                var open = _requests.Where(r => _interrupted.Contains(r.Id) && r.State == RequestState.Queued).ToList();
+                _interrupted.Clear();
+                return open;
+            }
         }
 
         public SubtitleRequest? GetById(string id)
@@ -335,6 +385,13 @@ namespace WhisperSubs.Controller
             return kept;
         }
 
+        internal void Load(IEnumerable<SubtitleRequest?> loaded)
+        {
+            _requests.Clear();
+            _requests.AddRange(KeepRestorable(loaded));
+            _interrupted.UnionWith(_requests.Where(r => r.State == RequestState.Queued).Select(r => r.Id));
+        }
+
         // Lazily loads the persisted store on first access — callers already hold _gate. Skipped entirely
         // when there is no data path (unit tests), so the in-memory logic stays testable without disk.
         [ExcludeFromCodeCoverage(Justification = "Reads request store from disk; no-op without a data path")]
@@ -348,11 +405,7 @@ namespace WhisperSubs.Controller
             try
             {
                 var loaded = JsonSerializer.Deserialize<List<SubtitleRequest?>>(File.ReadAllText(path));
-                if (loaded != null)
-                {
-                    _requests.Clear();
-                    _requests.AddRange(KeepRestorable(loaded));
-                }
+                if (loaded != null) Load(loaded);
             }
             catch
             {

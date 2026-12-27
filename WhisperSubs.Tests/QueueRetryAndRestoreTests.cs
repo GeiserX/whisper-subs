@@ -361,31 +361,42 @@ public class QueueRetryAndRestoreTests
         Assert.Equal(1, wi.RetryCount);              // in-flight → +1
     }
 
-    // ── OutcomeOf: how the work behind an approved request ended ──
+    // ── JobEnded: what an approved request hears about its jobs ──
 
     [Fact]
-    public void OutcomeOf_IsOpenWhileAnyJobIsQueuedOrRunning_ThenTellsDoneFromGivenUp()
+    public void JobEnded_IsRaisedWhenRetriesRunOut_AndWhenARestoredJobIsGivenUp()
+    {
+        var ended = new List<(string Key, bool Failed)>();
+        var q = new SubtitleQueueService { JobEnded = (key, failed) => ended.Add((key, failed)) };
+        var film = NewItem();
+        var key = SubtitleQueueService.IdentityKey(film.Id, "auto");
+        q.Enqueue(film, "auto");
+
+        Assert.True(q.TryDequeuePriority(out var job));
+        Assert.True(q.RetryOrRelease(job!, maxRetries: 1));
+        Assert.Empty(ended);   // it runs again
+        Assert.True(q.TryDequeuePriority(out job));
+        Assert.False(q.RetryOrRelease(job!, maxRetries: 1));
+        Assert.Equal(new[] { (key, true) }, ended);
+
+        ended.Clear();
+        var killed = new QueueEntry { ItemId = film.Id.ToString("N"), Language = "auto", RetryCount = 1 };
+        q.RestoreFromEntries(new List<QueueEntry>(), new List<QueueEntry> { killed }, maxRetries: 1, _ => film);
+        Assert.Equal(new[] { (key, true) }, ended);
+    }
+
+    [Fact]
+    public void Restore_SkipsAJobThatIsRunning()
     {
         var q = new SubtitleQueueService();
         var film = NewItem();
-        var key = SubtitleQueueService.IdentityKey(film.Id, "auto");
-        var other = SubtitleQueueService.IdentityKey(Guid.NewGuid(), "auto");
-
         q.Enqueue(film, "auto");
-        Assert.Null(q.OutcomeOf(new[] { other, key }));
-        Assert.True(q.TryDequeuePriority(out var job));
-        Assert.Null(q.OutcomeOf(new[] { other, key }));
-
-        Assert.True(q.RetryOrRelease(job!, maxRetries: 1));
-        Assert.Null(q.OutcomeOf(new[] { key }));
-        Assert.True(q.TryDequeuePriority(out job));
-        Assert.False(q.RetryOrRelease(job!, maxRetries: 1));
-        Assert.Equal(RequestState.Failed, q.OutcomeOf(new[] { other, key }));
-
-        q.Enqueue(film, "auto");   // asked for again, and it works this time
         Assert.True(q.TryDequeuePriority(out _));
-        q.Release(key);
-        Assert.Equal(RequestState.Completed, q.OutcomeOf(new[] { other, key }));
-        Assert.Equal(RequestState.Failed, q.OutcomeOf(Array.Empty<string>()));
+
+        var running = new QueueEntry { ItemId = film.Id.ToString("N"), Language = "auto" };
+        var (restored, _) = q.RestoreFromEntries(new List<QueueEntry>(), new List<QueueEntry> { running }, 3, _ => film);
+
+        Assert.Equal(0, restored);
+        Assert.Equal(0, q.PriorityCount);
     }
 }

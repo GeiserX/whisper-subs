@@ -832,7 +832,6 @@ namespace WhisperSubs.Api
         [HttpGet("Requests")]
         public ActionResult GetAllRequests()
         {
-            SubtitleRequestService.SettleFinished(Plugin.Instance.Configuration, _libraryManager, _loggerFactory, _logger);
             var requests = SubtitleRequestStore.Instance.GetAll();
             return Ok(requests.Select(r => new
             {
@@ -870,20 +869,10 @@ namespace WhisperSubs.Api
                     return Conflict(new { error = $"Request is {existing.State}, not Pending." });
                 }
 
-                try
-                {
-                    var config = Plugin.Instance.Configuration;
-                    var queued = SubtitleRequestService.EnqueueRequest(
-                        req!.ItemId, req.Language, req.Tier, config, _libraryManager, _loggerFactory, _logger, req.Target);
-                    _logger.LogInformation("Approved request {Id} for {Item} → queued {Queued} item(s)", requestId, req.ItemName, queued);
-                    return Ok(new { message = "Request approved and queued", queued });
-                }
-                catch
-                {
-                    // Roll the request out of Queued so it isn't stuck showing queued with nothing enqueued.
-                    store.TryTransition(requestId, RequestState.Queued, RequestState.Failed, DateTime.UtcNow.Ticks, out _);
-                    throw;
-                }
+                var queued = SubtitleRequestService.EnqueueRequest(
+                    req!, Plugin.Instance.Configuration, _libraryManager, _loggerFactory, _logger);
+                _logger.LogInformation("Approved request {Id} for {Item} → queued {Queued} item(s)", requestId, req!.ItemName, queued);
+                return Ok(new { message = "Request approved and queued", queued });
             }
             catch (Exception ex)
             {

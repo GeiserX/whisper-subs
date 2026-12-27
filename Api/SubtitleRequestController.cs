@@ -177,7 +177,6 @@ namespace WhisperSubs.Api
             var userTier = PriorityScheduling.ResolveTier(
                 RequesterKind.User, config.AdminRequestTier, config.UserRequestTier, config.BackgroundSweepTier);
             var store = SubtitleRequestStore.Instance;
-            SubtitleRequestService.SettleFinished(config, _libraryManager, _loggerFactory, _logger);
 
             var result = store.TryCreate(
                 itemId: guid.ToString("N"),
@@ -219,7 +218,7 @@ namespace WhisperSubs.Api
 
             if (config.AutoApproveUserRequests)
             {
-                SubtitleRequestService.EnqueueRequest(req.ItemId, lang, userTier, config, _libraryManager, _loggerFactory, _logger, translateTarget);
+                SubtitleRequestService.EnqueueRequest(req, config, _libraryManager, _loggerFactory, _logger);
             }
 
             return Accepted(new
@@ -251,7 +250,6 @@ namespace WhisperSubs.Api
                 return Unauthorized(new { error = "A signed-in user session is required." });
             }
 
-            SubtitleRequestService.SettleFinished(config, _libraryManager, _loggerFactory, _logger, authInfo.User.Id.ToString("N"));
             var mine = SubtitleRequestStore.Instance.GetByUser(authInfo.User.Id.ToString("N"));
             return Ok(mine.Select(r => new
             {
@@ -289,7 +287,6 @@ namespace WhisperSubs.Api
             }
 
             var normId = guid.ToString("N");
-            SubtitleRequestService.SettleFinished(config, _libraryManager, _loggerFactory, _logger, authInfo.User.Id.ToString("N"));
             var mine = SubtitleRequestStore.Instance
                 .GetByUser(authInfo.User.Id.ToString("N"))
                 // Subtitle requests only: the badge means "Request Subs", not a translation.

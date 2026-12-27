@@ -282,34 +282,64 @@ public class RequestStoreTests
 
     // An approved request stayed Queued for good, so three of them used up a viewer's active cap forever.
     [Fact]
-    public void Settle_ClosesFinishedRequests_AndFreesTheActiveCap()
+    public void ApprovedRequest_ClosesWithItsLastJob_AndFreesTheActiveCap()
     {
         var store = new SubtitleRequestStore();
-        var later = Now + SubtitleRequestStore.SettleGrace.Ticks;
-        var done = Create(store, "alice", "done", auto: true).Request!;
-        var failed = Create(store, "alice", "failed", auto: true).Request!;
-        var running = Create(store, "alice", "running", auto: true).Request!;
-        var bobs = Create(store, "bob", "done", auto: true).Request!;
-        var pending = Create(store, "carol", "done").Request!;
+        var film = Create(store, "alice", "film", auto: true).Request!;
+        var show = Create(store, "alice", "show", auto: true).Request!;
+        var gone = Create(store, "alice", "gone", auto: true).Request!;
+        var bobs = Create(store, "bob", "film", auto: true).Request!;
         Assert.Equal(RequestCreateOutcome.ActiveCapExceeded, Create(store, "alice", "next").Outcome);
 
-        RequestState? Outcome(SubtitleRequest r) => r.ItemId switch
-        {
-            "done" => RequestState.Completed,
-            "failed" => RequestState.Failed,
-            _ => null
-        };
+        store.TrackJobs(film.Id, new[] { "f|auto" }, Now);
+        store.TrackJobs(show.Id, new[] { "e1|auto", "e2|auto", "e3|auto" }, Now);
+        store.TrackJobs(gone.Id, Array.Empty<string>(), Now);
+        store.TrackJobs(bobs.Id, new[] { "f|auto" }, Now);
+        Assert.Equal(RequestState.Failed, gone.State);
 
-        Assert.Equal(0, store.Settle(Outcome, later - 1));   // its items may not be in the queue yet
-        Assert.Equal(2, store.Settle(Outcome, later, "alice"));
-        Assert.Equal(RequestState.Completed, done.State);
-        Assert.Equal(RequestState.Failed, failed.State);
-        Assert.Equal(RequestState.Queued, running.State);
-        Assert.Equal(RequestState.Queued, bobs.State);
+        store.JobEnded("e1|auto", failed: false);
+        store.JobEnded("e2|auto", failed: true);
+        store.JobEnded("unknown|auto", failed: true);
+        Assert.Equal(RequestState.Queued, show.State);
+        store.JobEnded("e3|auto", failed: false);
+        Assert.Equal(RequestState.Failed, show.State);   // one episode has no subtitle
+
+        store.JobEnded("f|auto", failed: false);
+        Assert.Equal(RequestState.Completed, film.State);
+        Assert.Equal(RequestState.Completed, bobs.State);   // one job served both
         Assert.Equal(RequestCreateOutcome.Created, Create(store, "alice", "next").Outcome);
+    }
 
-        Assert.Equal(1, store.Settle(Outcome, later));
-        Assert.Equal(RequestState.Completed, bobs.State);
-        Assert.Equal(RequestState.Pending, pending.State);   // never approved, so never closed
+    [Fact]
+    public void JobEnded_LeavesARequestAloneThatIsNotApproved()
+    {
+        var store = new SubtitleRequestStore();
+        var pending = Create(store, "alice", "film").Request!;
+        store.TrackJobs(pending.Id, new[] { "f|auto" }, Now);
+        store.JobEnded("f|auto", failed: false);
+        Assert.Equal(RequestState.Pending, pending.State);
+        Assert.Null(pending.Jobs);
+    }
+
+    // Requests an older version left Queued have no job list. They are handed out once per start.
+    [Fact]
+    public void TakeInterrupted_HandsOutApprovedRequestsFromDisk_Once()
+    {
+        const string json = """
+            [
+              { "Id": "old", "ItemId": "i1", "State": "Queued" },
+              { "Id": "closed", "ItemId": "i2", "State": "Queued", "Jobs": ["x|auto"] },
+              { "Id": "waiting", "ItemId": "i3", "State": "Pending" },
+              { "Id": "done", "ItemId": "i4", "State": "Completed" }
+            ]
+            """;
+        var store = new SubtitleRequestStore();
+        store.Load(System.Text.Json.JsonSerializer.Deserialize<List<SubtitleRequest?>>(json)!);
+        Create(store, "alice", "new", auto: true);
+        store.JobEnded("x|auto", failed: true);   // given up on while the queue was restored: not run again
+
+        Assert.Equal(new[] { "old" }, store.TakeInterrupted().Select(r => r.Id));
+        Assert.Empty(store.TakeInterrupted());
+        Assert.Equal(RequestState.Failed, store.GetById("closed")!.State);
     }
 }
