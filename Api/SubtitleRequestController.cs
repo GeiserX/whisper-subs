@@ -1,3 +1,5 @@
+using WhisperSubs.Providers;
+using WhisperSubs.Controller.Workers;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -171,6 +173,16 @@ namespace WhisperSubs.Api
                 _logger.LogInformation("[Request] Refused a translation into {Target} for {Item}: {Reason}",
                     translateTarget, item.Name, engineReason);
                 return Conflict(new { error = TranslationRoute.ViewerEngineMissing });
+            }
+
+            // A repeat of a request that is still active falls through, so TryCreate acknowledges it.
+            if (translateTarget == null
+                && !SubtitleRequestStore.Instance.GetByUser(user.Id.ToString("N")).Any(r =>
+                    r.ItemId == guid.ToString("N") && r.Target == null && RequestPolicy.IsActive(r.State))
+                && WorkerPlan.NothingCanTranscribe(config, SubtitleProviderFactory.ProbeLocalEngines(config).HasEngine))
+            {
+                _logger.LogInformation("[Request] Refused {Item}: {Reason}", item.Name, WorkerPlan.NothingTranscribes);
+                return Conflict(new { error = WorkerPlan.ViewerNothingTranscribes });
             }
 
             var now = DateTime.UtcNow.Ticks;

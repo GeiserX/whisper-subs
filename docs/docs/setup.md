@@ -9,9 +9,20 @@ WhisperSubs needs two things before it can transcribe anything: the `whisper-cli
 
 The binaries are prebuilt, so they need runtime libraries that a slim Jellyfin container often does not ship. That is what most of this page is about.
 
+## Install the plugin {#install}
+
+Skip this part if WhisperSubs is already on your server.
+
+1. In Jellyfin, open **Dashboard → Plugins → Manage Repositories** and add a repository. Any name works. The URL is:
+   ```
+   https://geiserx.github.io/whisper-subs/manifest.json
+   ```
+2. Go back to **Plugins**, choose **Available**, open **WhisperSubs** and install it.
+3. Restart Jellyfin.
+
 ## Quick start {#quick-start}
 
-Open **Dashboard → Plugins → WhisperSubs**. The **Whisper Engine** section has two panels you need, *whisper-cli Binary* and *Language Models*, and a third, *Transcription engine*, that you can leave on Whisper (it swaps in [Qwen3-ASR](../configuration.md#transcription-engine-experimental), experimental). Each shows an empty orange box until it is satisfied, then a green checked box.
+Open **Dashboard → Plugins → WhisperSubs** and expand **Transcribe on this server instead (optional)**. If you connect an akou server or another worker, you can skip this part. The **Whisper Engine** section has two panels you need, *whisper-cli Binary* and *Language Models*, and a third, *Transcription engine*, that you can leave on Whisper (it swaps in [Qwen3-ASR](../configuration.md#transcription-engine-experimental), experimental). Each shows an empty orange box until it is satisfied, then a green checked box.
 
 1. **Pick a variant.** The dropdown in the binary panel comes preselected with the variant the plugin recommends after looking at your GPU devices and the libraries present on the system. Take that recommendation unless you have a reason not to. [Variant requirements](#variants) explains the options.
 2. **Download the binary.** The plugin fetches it from this project's GitHub release matching the installed plugin version, then launches it once to check it actually runs. If it fails to launch, the plugin retries automatically with a more compatible variant, ending at `noavx`, which has no external library dependencies at all.
@@ -25,6 +36,8 @@ Open **Dashboard → Plugins → WhisperSubs**. The **Whisper Engine** section h
 
 !!! tip "Running on bare metal Linux?"
     The required libraries are usually already present. Select your variant and download; the plugin tells you if anything is missing.
+
+When the boxes are green, open a film or an episode in Jellyfin and press **Subtitles**. Reload its page after a few minutes to see the new track.
 
 ## Variant requirements {#variants}
 

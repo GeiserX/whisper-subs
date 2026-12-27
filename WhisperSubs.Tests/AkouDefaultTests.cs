@@ -547,6 +547,25 @@ public class AkouDefaultTests
     }
 
     [Fact]
+    public void NothingCanTranscribe_OnlyWithoutAnyEngineOrWorker()
+    {
+        Assert.True(WorkerPlan.NothingCanTranscribe(new PluginConfiguration(), localHasEngine: false));
+        Assert.False(WorkerPlan.NothingCanTranscribe(new PluginConfiguration(), localHasEngine: true));
+        Assert.False(WorkerPlan.NothingCanTranscribe(new PluginConfiguration { RemoteWhisperApiUrl = "http://asr:9000" }, false));
+
+        var config = new PluginConfiguration();
+        config.Workers.Add(new WhisperWorker { Enabled = true, ApiUrl = "http://akou:8765" });
+        Assert.False(WorkerPlan.NothingCanTranscribe(config, false));
+        config.Workers[0].Enabled = false;
+        Assert.True(WorkerPlan.NothingCanTranscribe(config, false));
+        config.Workers[0].Enabled = true;
+        config.Workers[0].ApiUrl = " ";
+        Assert.True(WorkerPlan.NothingCanTranscribe(config, false));
+        config.Workers = null!;
+        Assert.True(WorkerPlan.NothingCanTranscribe(config, false));
+    }
+
+    [Fact]
     public void HasTranscriber_CountsAnAkouRowWithNoModelPath()
     {
         Assert.False(WorkerPlan.HasTranscriber(new PluginConfiguration()));

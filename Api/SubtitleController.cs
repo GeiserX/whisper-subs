@@ -1,3 +1,4 @@
+using WhisperSubs.Controller.Workers;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -181,6 +182,11 @@ namespace WhisperSubs.Api
                     return BadRequest(new { error = "Item is not a supported media type" });
                 }
 
+                if (WorkerPlan.NothingCanTranscribe(config, SubtitleProviderFactory.ProbeLocalEngines(config).HasEngine))
+                {
+                    return Conflict(new { error = WorkerPlan.NothingTranscribes });
+                }
+
                 var targetLanguage = language ?? config.DefaultLanguage;
                 var queue = SubtitleQueueService.Instance;
 
@@ -246,6 +252,11 @@ namespace WhisperSubs.Api
                 if (children.Count == 0)
                 {
                     return BadRequest(new { error = "No supported media items found under this item." });
+                }
+
+                if (WorkerPlan.NothingCanTranscribe(config, SubtitleProviderFactory.ProbeLocalEngines(config).HasEngine))
+                {
+                    return Conflict(new { error = WorkerPlan.NothingTranscribes });
                 }
 
                 var queue = SubtitleQueueService.Instance;

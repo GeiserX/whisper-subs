@@ -21,7 +21,7 @@
 - A film in a language you do not speak gets an English subtitle too; English audio can also get subtitles in 24 European languages (Canary, experimental).
 - A film with a few lines of foreign dialogue gets a forced subtitle that covers only those lines.
 - A title you ask for jumps ahead of the nightly sweep. Your users can ask too, and a request costs no CPU until you approve it.
-- **Generate Subtitles** and **Translate into...** sit on every item page; a live banner on the settings page shows the current title, the phase and the queue.
+- **Subtitles** and **Translate into...** sit on the page of every film, episode, season and series; a live banner on the settings page shows the current title, the phase and the queue.
 - The engine and a model download from the settings page on Linux (macOS and Windows servers install `whisper-cli` themselves), and a GPU is used when there is one: CUDA, Vulkan or ROCm.
 - One switch swaps the transcription model for Qwen3-ASR 1.7B (experimental), run through CrispASR; detection and English translation stay on Whisper.
 - Transcription can spread across your own workers or a hosted endpoint, free workers first.
@@ -43,9 +43,9 @@
 
    akou refuses to start on a container's open address unless `AKOU_BEHIND_PROXY=true` says something else guards it. Here nothing publishes the port, so only containers on `akou-net` reach it.
 
-2. In Jellyfin, go to **Dashboard** > **Plugins** > **Repositories** and add `https://geiserx.github.io/whisper-subs/manifest.json`.
-3. Install **WhisperSubs** from **Catalog** and restart Jellyfin.
-4. Open **Dashboard** > **Plugins** > **My Plugins** > **WhisperSubs**. Under **Connect an akou server**, enter the URL (`http://akou:8476`, the container's name on the shared network) and the `ak_` key, press **Test**, then **Save**. Press **Generate Subtitles** on any title.
+2. In Jellyfin, go to **Dashboard** > **Plugins** > **Manage Repositories** and add `https://geiserx.github.io/whisper-subs/manifest.json`.
+3. Back in **Plugins**, install **WhisperSubs** from **Available** and restart Jellyfin.
+4. Open **Dashboard** > **Plugins** > **WhisperSubs**. Under **Connect an akou server**, enter the URL (`http://akou:8476`, the container's name on the shared network) and the `ak_` key, press **Test**, then **Save**. Then press **Subtitles** on any title's page.
 
 A few minutes later the player offers a subtitle track named **WhisperSubs**, and `<title>.<lang>.WhisperSubs.srt` sits next to the media file. akou covers 30 languages, names the language of untagged titles and, from the akou release with its translate task, makes the English translation too. Forced subtitles and the other languages need the local Whisper engine, and so does English translation with an older akou: open **Transcribe on this server instead** on the same page to download it, or skip akou and use that engine alone, as the [setup guide](https://geiserx.github.io/whisper-subs/docs/setup/) explains; on a macOS or Windows server you install `whisper-cli` yourself and set its path. It runs on Jellyfin 10.11 and 12.1, with or without a GPU.
 
