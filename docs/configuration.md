@@ -111,6 +111,7 @@ Files written by older versions are still recognised. Anything containing `.gene
 | Pause generation during playback | Off | Pauses transcription on this server while any user is playing something, and continues when playback stops. A session paused on a title does not count. On Linux the running engine is suspended and continued, so a pause loses no work; on other systems the job is cancelled and retried from its partial output. A job on a remote worker starts at once and its requests keep running, but what it runs on this server (the audio extraction, and this server's Whisper detecting languages for a Qwen3-ASR or akou row) is suspended through playback on Linux like a local job. Useful when the same box transcodes and transcribes. |
 | Skip media that already has subtitles | On | The sweep skips media that already has a usable subtitle in the language it needs, embedded or external. For the translation pass, an existing English subtitle counts as already translated. |
 | Ignore forced subtitles when skipping | On | A forced subtitle track does not count as satisfying the need. Forced tracks only cover foreign-dialogue inserts, not the whole dialogue. |
+| Reuse subtitles across same-cut video versions | On | Each job can copy a missing subtitle from another version grouped in Jellyfin. The copy never replaces a file. A forced run skips copying. |
 
 ## Language detection and forced subtitles
 

@@ -473,7 +473,7 @@
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
                 var count = data && data.queued != null ? data.queued : (data && data.count) || 1;
                 showToast(count === 0 ? 'WhisperSubs: Already in the queue'
-                    : 'WhisperSubs: Queued ' + count + ' item(s) for subtitle generation. Subtitles already made are kept.');
+                    : 'WhisperSubs: Accepted for ' + count + ' title(s). Subtitles already made are kept.');
             }).catch(function (xhr) {
                 return adminErrorText(xhr, 'subtitles').then(showProblem);
             });
@@ -657,9 +657,9 @@
                 var sending = false; // an answer that arrives during a press must not free the button
                 function showRequestState(state) {
                     btn.querySelector('.detailButton-icon-text').textContent =
-                        !state ? label : (state === 'Pending') ? 'Awaiting approval' : 'Queued';
+                        !state ? label : (state === 'Pending') ? 'Awaiting approval' : 'Requested';
                     btn.title = !state ? 'Request subtitles'
-                        : (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
+                        : (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitles requested';
                     btn.disabled = sending || !!state;
                 }
 

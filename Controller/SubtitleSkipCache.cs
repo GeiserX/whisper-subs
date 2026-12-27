@@ -105,6 +105,7 @@ namespace WhisperSubs.Controller
                 c.GenerateOriginalLanguageSubtitles ? 1 : 0,
                 c.SkipIfSubtitleExists ? 1 : 0,
                 c.IgnoreForcedSubtitles ? 1 : 0,
+                c.ShareSubtitlesAcrossSameCutVersions ? 1 : 0,
                 c.CountImageSubtitlesAsPresent ? 1 : 0,
                 c.EnableLyricsGeneration ? 1 : 0,
                 c.DefaultLanguage ?? string.Empty,

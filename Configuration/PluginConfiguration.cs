@@ -232,6 +232,11 @@ namespace WhisperSubs.Configuration
         public bool IgnoreForcedSubtitles { get; set; } = true;
 
         /// <summary>
+        /// Each version may fill a missing subtitle from another encode of the same cut.
+        /// </summary>
+        public bool ShareSubtitlesAcrossSameCutVersions { get; set; } = true;
+
+        /// <summary>
         /// Whether the auto-generation task transcribes each title in its own spoken (audio)
         /// language — e.g. a Korean film gets Korean subtitles, an English film gets English.
         /// This is the primary "generate subtitles" switch. Default true. An English subtitle for

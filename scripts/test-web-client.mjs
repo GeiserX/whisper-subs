@@ -234,7 +234,7 @@ const tests = {
     await page.openItem();
     page.button().listeners.click({ preventDefault() {} });
     await page.tick();
-    assert.deepEqual(page.toasts, ['WhisperSubs: Queued 1 item(s) for subtitle generation. Subtitles already made are kept.'], 'one message per press');
+    assert.deepEqual(page.toasts, ['WhisperSubs: Accepted for 1 title(s). Subtitles already made are kept.'], 'one message per press');
   },
 };
 
@@ -452,6 +452,7 @@ Object.assign(tests, {
     const page = await signedInPage('viewer', false);
     page.requestStatus = { enabled: true, state: 'Queued', requests: [{ target: null, state: 'Queued', updatedAt: today.toISOString() }] };
     await page.openItem();
+    assert.equal(page.button().label.textContent, 'Requested', 'the line says whether it waits or runs');
     page.requestStatus = { enabled: true, state: null, requests: [] };
     await page.tick(15000);
     assert.deepEqual(page.lines(), ['Subtitles: No longer waiting. Reload this page to see whether the subtitle was made.']);
