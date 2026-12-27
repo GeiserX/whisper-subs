@@ -311,7 +311,7 @@
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
                 var count = data && data.queued != null ? data.queued : (data && data.count) || 1;
                 showToast(count === 0 ? 'WhisperSubs: Already in the queue'
-                    : 'WhisperSubs: Queued ' + count + ' item(s) for subtitle generation');
+                    : 'WhisperSubs: Queued ' + count + ' item(s) for subtitle generation. Subtitles already made are kept.');
             }).catch(function (xhr) {
                 return adminErrorText(xhr, 'subtitles').then(showProblem);
             });
