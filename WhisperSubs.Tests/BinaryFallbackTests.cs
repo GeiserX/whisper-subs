@@ -117,4 +117,20 @@ public class BinaryFallbackTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void WhisperValidateBinary_RejectsAFileThatCannotBeStarted()
+    {
+        var root = Directory.CreateTempSubdirectory("whisper-validate-").FullName;
+        try
+        {
+            var problem = new WhisperSetupService(NullLogger.Instance, root).ValidateBinary(Path.Combine(root, "missing-cli"), "noavx");
+
+            Assert.StartsWith("The binary could not be started: ", problem?.Reason);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

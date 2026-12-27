@@ -919,8 +919,9 @@ namespace WhisperSubs.Setup
             }
             catch (Exception ex)
             {
-                _logger.LogDebug("Binary validation probe failed: {Error}", ex.Message);
-                return null; // Can't probe — don't block the download
+                // It never ran, so it must not replace a build that does.
+                _logger.LogWarning(ex, "The downloaded whisper-cli could not be started");
+                return new BinaryProblem($"The binary could not be started: {ex.Message}");
             }
         }
 
