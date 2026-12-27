@@ -401,7 +401,7 @@ public class QueueRetryAndRestoreTests
         q.Enqueue(film, "auto");
         Assert.True(q.TryDequeuePriority(out _));
         Assert.Equal(RequestState.Queued, request.State);
-        q.ReleaseInFlightAndPersist(key, failed);
+        q.ReleaseInFlightAndPersist(key, failed ? JobResult.Failed : JobResult.Made);
 
         Assert.Equal(expected, request.State);
         Assert.False(store.TrackJobs(request.Id, new[] { key }, 1));   // closed for good
@@ -422,7 +422,7 @@ public class QueueRetryAndRestoreTests
         Assert.False(q.RetryOrRelease(job!, maxRetries: 0));
         q.Enqueue(film, "auto");
         Assert.True(q.TryDequeuePriority(out _));
-        q.ReleaseInFlightAndPersist(SubtitleQueueService.IdentityKey(film.Id, "auto"), failed: false);
+        q.ReleaseInFlightAndPersist(SubtitleQueueService.IdentityKey(film.Id, "auto"), JobResult.Made);
 
         Assert.Equal(new[] { false, false }, addedInside);
     }
