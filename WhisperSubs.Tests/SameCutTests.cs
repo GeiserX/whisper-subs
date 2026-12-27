@@ -400,6 +400,25 @@ public class SameCutTests : IDisposable
         Assert.Contains(own, SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film*.srt"));
     }
 
+    [Theory]
+    [InlineData("Film.en.WhisperSubs.srt", true)]
+    [InlineData("Film.en.generated.srt", true)]
+    [InlineData("Film.en.WhisperSubs.forced.srt", true)]
+    [InlineData("Film.en.forced.generated.srt", true)]
+    [InlineData("Film.en.WhisperSubs.translated.srt", true)]
+    [InlineData("Film.en.forced.noforeignlang", true)]
+    [InlineData("Film.en.en.WhisperSubs.srt", false)]
+    [InlineData("Film.en.en.generated.srt", false)]
+    [InlineData("Film.en.es.forced.noforeignlang", false)]
+    public void AVersionNamedLikeALanguageDoesNotTakeThisVersionsFiles(string file, bool own)
+    {
+        var (source, target) = Pair();
+        source.Path = Path.Combine(_dir.FullName, "Film.en.mkv");
+        target.Path = Path.Combine(_dir.FullName, "Film.mkv");
+        File.WriteAllText(Path.Combine(_dir.FullName, file), Late);
+        Assert.Equal(own ? 1 : 0, SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film.*").Count(f => Path.GetFileName(f) == file));
+    }
+
     [Fact]
     public async Task PartialFullStaysInMemory()
     {

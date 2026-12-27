@@ -39,12 +39,20 @@ internal sealed record SameCut(string Template, string Label, string Language, s
                 && Equal(Path.GetFileName(dir), Path.GetFileName(other)));
     }
 
-    internal static bool BelongsToSibling(string path, string sibling, string file)
+    // "Film.en.WhisperSubs.srt" is the English subtitle of "Film.mkv", even beside "Film.en.mkv".
+    internal static bool BelongsToSibling(string path, string sibling, string file, string template, string label)
     {
+        var own = Path.GetFileNameWithoutExtension(path) ?? "";
         var stem = Path.GetFileNameWithoutExtension(sibling) ?? "";
         var name = Path.GetFileName(file);
-        return stem.Length > Path.GetFileNameWithoutExtension(path)?.Length && name.Length > stem.Length
-            && name.StartsWith(stem, StringComparison.OrdinalIgnoreCase) && "._- [(".Contains(name[stem.Length]);
+        if (stem.Length <= own.Length || name.Length <= stem.Length
+            || !name.StartsWith(stem, StringComparison.OrdinalIgnoreCase) || !"._- [(".Contains(name[stem.Length])) return false;
+
+        var language = stem[own.Length..].Trim('.', '_', '-', ' ', '[', ']', '(', ')');
+        return !new[] { "", "forced", "translated" }
+            .SelectMany(type => new SameCut(template, label, language, type, language).Paths(path, [""]))
+            .Append(Path.ChangeExtension(path, $".{language}.forced.noforeignlang"))
+            .Any(f => string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase));
     }
 
     internal int? AudioIndex(IEnumerable<string?> a, IEnumerable<string?> b)

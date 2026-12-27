@@ -169,8 +169,13 @@ namespace WhisperSubs.Controller
                 catch { /* unreadable directory — skip */ }
             }
             if (files.Count != 0)
-                foreach (var sibling in Siblings(item, Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false))
-                    files.RemoveAll(f => SameCut.BelongsToSibling(item.Path, sibling.Path, f));
+            {
+                var config = Plugin.Instance?.Configuration;
+                var template = SubtitleNaming.EffectiveTemplate(config?.SubtitleFilenameTemplate);
+                var label = config?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
+                foreach (var sibling in Siblings(item, config?.ShareSubtitlesAcrossSameCutVersions != false))
+                    files.RemoveAll(f => SameCut.BelongsToSibling(item.Path, sibling.Path, f, template, label));
+            }
             return files;
         }
 
@@ -938,7 +943,17 @@ namespace WhisperSubs.Controller
 
                 if (!string.IsNullOrWhiteSpace(srtContent))
                 {
-                    await WriteTextAtomicAsync(srtPath, srtContent, CancellationToken.None);
+                    if (!resumesSibling)
+                    {
+                        await WriteTextAtomicAsync(srtPath, srtContent, CancellationToken.None);
+                    }
+                    else if (!await SameCut.PublishAsync(srtContent, srtPath, CancellationToken.None))
+                    {
+                        // This version had no subtitle when the copy was read. One that appeared since then stays.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _logger.LogInformation("Kept the subtitle that appeared for {ItemName} [{Language}] during the job", item.Name, lang);
+                        return (GenerationOutcome.Skipped, null);
+                    }
                     // The legacy-named resume source is now contained in srtPath. Remove it here, after
                     // the first write, because a later window of this run finds srtPath and would no
                     // longer know the legacy file existed.
