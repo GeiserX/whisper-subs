@@ -274,6 +274,7 @@
       } else {
         state.rate = Math.min(5.0, v);
       }
+      state.rate = Number(state.rate.toFixed(2));
       rateNum.value = state.rate.toFixed(2);
       rateRange.value = String(Math.min(0.6, Math.max(0.15, state.rate)));
       render();
@@ -304,6 +305,7 @@
         }, ms);
       }
       function fallbackSelect() {
+        var selected = false;
         try {
           var range = document.createRange();
           range.selectNodeContents(cmdEl);
@@ -311,11 +313,15 @@
           if (selection) {
             selection.removeAllRanges();
             selection.addRange(range);
+            selected = true;
           }
         } catch (_err) {
           // Selection API unavailable; command remains manually selectable in <pre>.
         }
-        showStatus("Copy failed — text selected", 2500);
+        showStatus(
+          selected ? "Copy failed — text selected" : "Copy failed — select the command manually",
+          2500
+        );
       }
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(function () {
