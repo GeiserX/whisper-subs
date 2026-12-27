@@ -43,7 +43,7 @@ function loadPage() {
   };
   const document = {
     body: null,
-    addEventListener() {},
+    addEventListener(type, fn) { if (type === 'visibilitychange') page.shown = fn; },
     createElement: element,
     querySelectorAll: selectors => kept.flatMap(p => [...p.row.children, ...p.content.children])
       .filter(el => selectors.split(', ').some(s => el.className.split(' ').includes(s.slice(1)))),
@@ -427,6 +427,24 @@ Object.assign(tests, {
     page.jobs = [job({ waiting: 1 })];
     await page.goBack('item1');
     assert.deepEqual(page.lines(), ['Subtitles: Waiting in the queue.']);
+  },
+
+  async 'back in the tab, the lines are asked again'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    page.jobs = [job({ waiting: 1 })];
+    page.shown();
+    await page.tick();
+    assert.deepEqual(page.lines(), ['Subtitles: Waiting in the queue.']);
+  },
+
+  async 'an episode that leaves the request of its season does not go silent'() {
+    const page = await signedInPage('viewer', false);
+    page.requestStatus = { enabled: true, state: 'Queued', requests: [{ target: null, state: 'Queued', updatedAt: today.toISOString() }] };
+    await page.openItem();
+    page.requestStatus = { enabled: true, state: null, requests: [] };
+    await page.tick(15000);
+    assert.deepEqual(page.lines(), ['Subtitles: No longer waiting. Reload this page to see whether the subtitle was made.']);
   },
 
   async 'an answer that arrives during a press does not free the button'() {

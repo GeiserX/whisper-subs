@@ -278,7 +278,7 @@ namespace WhisperSubs.Api
             }));
         }
 
-        /// <summary>This user's active request state for a specific item, or for the season, show or album it is in (drives the item-page badge), and their latest requests for that item.</summary>
+        /// <summary>This user's active request state for a specific item, or for the season, show or album it is in (drives the item-page badge), and what they asked for it, one row per target.</summary>
         [HttpGet("Items/{itemId}/RequestStatus")]
         public async Task<ActionResult> GetItemRequestStatus([FromRoute] string itemId)
         {
@@ -309,12 +309,12 @@ namespace WhisperSubs.Api
                 if (item is Episode episode) parents.UnionWith(new[] { episode.SeasonId, episode.SeriesId });
             }
 
-            var mine = SubtitleRequestStore.Instance.FindCovering(
-                authInfo.User.Id.ToString("N"), guid, parents, isTitle: item?.IsFolder == false);
+            var isTitle = item?.IsFolder == false;
+            var mine = SubtitleRequestStore.Instance.FindCovering(authInfo.User.Id.ToString("N"), guid, parents, isTitle);
 
             // What the page says in words. The reason for a failure names server settings, so it stays with the admin.
             var requests = SubtitleRequestStore.Instance
-                .LatestFor(authInfo.User.Id.ToString("N"), guid, DateTime.UtcNow.Ticks)
+                .LatestFor(authInfo.User.Id.ToString("N"), guid, parents, isTitle, DateTime.UtcNow.Ticks)
                 .Select(r => new
                 {
                     target = r.Target,

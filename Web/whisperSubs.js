@@ -400,13 +400,21 @@
                 found[1].forEach(function (t) { names[t.code] = t.name; });
                 var rows = (mode === 'admin' ? status.jobs : status.requests) || [];
                 var single = kind === 'video' || kind === 'audio';
+                function named(target, text) {
+                    return (target ? names[target] || target : kind === 'audio' || kind === 'album' ? 'Lyrics' : 'Subtitles') + ': ' + text;
+                }
                 var lines = rows.map(function (row) {
                     var line = mode === 'admin' ? jobText(row, single) : requestText(row);
                     var key = row.target || '';
                     if (line.busy) seenBusy[key] = true;
                     else if (line.reload && single && seenBusy[key]) line.text += line.reload;
-                    line.text = (row.target ? names[row.target] || row.target : kind === 'audio' || kind === 'album' ? 'Lyrics' : 'Subtitles') + ': ' + line.text;
+                    line.text = named(row.target, line.text);
                     return line;
+                });
+                // An episode of an approved season leaves the request when it is done, however it ended.
+                Object.keys(seenBusy).forEach(function (key) {
+                    if (rows.some(function (r) { return (r.target || '') === key; })) return;
+                    lines.push({ text: named(key, 'No longer waiting. Reload this page to see whether the subtitle was made.'), busy: false });
                 });
                 show(lines);
                 onStatus(status, rows);
@@ -703,6 +711,10 @@
     }
     window.addEventListener('hashchange', scheduleDetailInject);
     window.addEventListener('popstate', scheduleDetailInject);
+    // Back in this tab: another tab, or an admin, may have changed what the page says.
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && shownBtn && shownBtn.whisperSubs) shownBtn.whisperSubs.refresh();
+    });
     var detailObserver = new MutationObserver(scheduleDetailInject);
 
     // Our tag sits in <head> without defer, so this file runs before <body> exists and before anyone is
