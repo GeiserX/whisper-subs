@@ -347,6 +347,27 @@ namespace WhisperSubs.Controller
             }
         }
 
+        /// <summary>
+        /// A user's newest request for exactly this item, one for each target, with a copy of the jobs it still
+        /// waits for. A closed one is listed for a day.
+        /// </summary>
+        internal List<(string? Target, RequestState State, List<string> Jobs, long UpdatedTicks)> LatestFor(
+            string userId, Guid itemId, long nowTicks)
+        {
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                return _requests
+                    .Where(r => r.UserId == userId && Guid.TryParse(r.ItemId, out var id) && id == itemId)
+                    .GroupBy(r => r.Target ?? "")
+                    .OrderBy(g => g.Key, StringComparer.Ordinal)
+                    .Select(g => g.OrderByDescending(r => r.CreatedTicks).First())
+                    .Where(r => RequestPolicy.IsActive(r.State) || nowTicks - r.UpdatedTicks < JobHistory.Kept.Ticks)
+                    .Select(r => (r.Target, r.State, r.Jobs?.ToList() ?? new List<string>(), r.UpdatedTicks))
+                    .ToList();
+            }
+        }
+
         public SubtitleRequest? GetById(string id)
         {
             lock (_gate)

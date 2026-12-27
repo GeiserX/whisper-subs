@@ -14,7 +14,10 @@ const source = readFileSync(new URL('../Web/whisperSubs.js', import.meta.url), '
 /** Enough of an element for the script to build its button on: children are found by class name. */
 function element() {
   const el = {
-    className: '', textContent: '', style: {}, children: [], listeners: {}, isConnected: true,
+    className: '', style: {}, children: [], listeners: {}, isConnected: true,
+    text: '',
+    get textContent() { return el.text; },
+    set textContent(value) { el.text = value; el.children.length = 0; },
     setAttribute() {},
     addEventListener(type, fn) { el.listeners[type] = fn; },
     appendChild(child) { child.parentNode?.children.splice(child.parentNode.children.indexOf(child), 1); child.parentNode = el; el.children.push(child); },
@@ -29,7 +32,7 @@ function element() {
 
 /** Loads the script into a page with no body, no ApiClient and nobody signed in. */
 function loadPage() {
-  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), content: element(), itemType: 'Movie', adminAnswer: null, requestStatus: null, user: null, failCapabilities: false };
+  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), content: element(), itemType: 'Movie', adminAnswer: null, requestStatus: null, jobs: [], user: null, failCapabilities: false };
   const observers = [];
   const window = {
     innerWidth: 1920,
@@ -42,6 +45,7 @@ function loadPage() {
     createElement: element,
     querySelector: () => ({ querySelector: selector => {
       if (selector === '.detailPagePrimaryContent') return page.content;
+      if (selector === '.whisperSubsJobStatus') return page.content.querySelector(selector);
       return selector === '.btnWhisperSubsTranslate' ? page.list() : page.row;
     } }),
   };
@@ -85,6 +89,11 @@ function loadPage() {
           if (page.refusal) throw { status: 409, json: async () => ({ error: page.refusal }) };
           return { queued: 1 };
         }
+        if (url.endsWith('/Translate')) return { queued: 1 };
+        if (url.endsWith('/Jobs')) {
+          if (page.failJobs) throw { status: 500 };
+          return { jobs: page.jobs };
+        }
         if (url.endsWith('/Request')) return { state: 'Pending', itemCount: 2 };
         if (url.endsWith('/RequestStatus')) return page.requestStatus;
         return null;
@@ -103,6 +112,10 @@ function loadPage() {
   };
   page.resize = width => { window.innerWidth = width; page.resized(); };
   page.button = () => page.row.querySelector('.btnWhisperSubsDetail');
+  /** The status lines under the title, as a person reads them. */
+  page.lines = () => page.content.querySelector('.whisperSubsJobStatus').children
+    .map(line => line.children.map(part => part.textContent).join(''));
+  page.press = async () => { page.button().listeners.click({ preventDefault() {} }); await page.tick(); };
   page.list = () => page.row.querySelector('.btnWhisperSubsTranslate') ?? page.content.querySelector('.btnWhisperSubsTranslate');
 
   runInContext(source, context, { filename: 'Web/whisperSubs.js' });
@@ -256,6 +269,119 @@ Object.assign(tests, {
     await page.tick(15000);
     assert.equal(page.button().label.textContent, 'Request Subs');
     assert.equal(page.button().disabled, false);
+  },
+});
+
+/** One row of the admin's job status. */
+const job = (state, more) => ({ target: null, waiting: 0, running: 0, made: 0, nothingNew: 0, failed: 0, retrying: false, progress: 0, reason: null, endedAt: null, ...state, ...more });
+const today = new Date();
+const at = today.toLocaleString([], { hour: '2-digit', minute: '2-digit' });
+
+Object.assign(tests, {
+  async 'the page follows a job from the press to the end, and then stops asking'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    assert.deepEqual(page.lines(), [], 'a title nobody asked for says nothing');
+    page.jobs = [job({ waiting: 1 })];
+    await page.press();
+    assert.deepEqual(page.lines(), ['Subtitles: Waiting in the queue.']);
+    page.jobs = [job({ running: 1 }, { progress: 45 })];
+    await page.tick(5000);
+    assert.deepEqual(page.lines(), ['Subtitles: Being made now. 45%']);
+    page.jobs = [job({ made: 1 }, { endedAt: today.toISOString() })];
+    await page.tick(5000);
+    assert.deepEqual(page.lines(), [`Subtitles: Made at ${at}. Reload this page to choose it in the list.`]);
+    const asked = page.requests.length;
+    await page.tick(60000);
+    assert.equal(page.requests.length, asked, 'still asking after the end');
+  },
+
+  async 'a second press that makes nothing says so'() {
+    const page = await signedInPage('admin', true);
+    page.jobs = [job({ made: 1 }, { endedAt: today.toISOString() })];
+    await page.openItem();
+    assert.deepEqual(page.lines(), [`Subtitles: Made at ${at}.`], 'nothing to reload: the page was opened after it');
+    page.jobs = [job({ nothingNew: 1 }, { endedAt: today.toISOString() })];
+    await page.press();
+    assert.deepEqual(page.lines(), [`Subtitles: Checked at ${at}, and nothing new was needed.`]);
+  },
+
+  async 'an admin reads why a job failed, waits or is tried again'() {
+    const page = await signedInPage('admin', true);
+    for (const [row, text] of [
+      [job({ failed: 1 }, { reason: 'Disk full', endedAt: today.toISOString() }), `Subtitles: Failed at ${at}. Disk full`],
+      [job({ waiting: 1 }, { reason: 'whisper-cli cannot start' }), 'Subtitles: Waiting in the queue. whisper-cli cannot start'],
+      [job({ waiting: 1 }, { retrying: true }), 'Subtitles: The last try failed. Waiting to try again.'],
+      [job({ running: 1 }, { target: 'fr' }), 'French: Being made now.'],
+    ]) {
+      page.jobs = [row];
+      await page.openItem();
+      assert.deepEqual(page.lines(), [text]);
+    }
+  },
+
+  async 'a season shows how many titles are in each state'() {
+    const page = await signedInPage('admin', true);
+    page.itemType = 'Season';
+    page.jobs = [job({ running: 1, waiting: 6, made: 3, failed: 1 }, { progress: 45, reason: 'Disk full' })];
+    await page.openItem();
+    assert.deepEqual(page.lines(), ['Subtitles: 1 being made now, 6 waiting, 3 made, 1 failed. Disk full']);
+  },
+
+  async 'a failed lookup after a press is asked again'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    page.failJobs = true;
+    await page.press();
+    page.failJobs = false;
+    page.jobs = [job({ running: 1 })];
+    await page.tick(15000);
+    assert.deepEqual(page.lines(), ['Subtitles: Being made now.']);
+  },
+
+  async 'the job line replaces the message of a new translation'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    const pick = async () => { page.list().value = 'fr'; page.list().listeners.change(); await page.tick(); };
+    const message = () => page.content.querySelector('.whisperSubsTranslateStatus').textContent;
+    page.failJobs = true;
+    await pick();
+    assert.match(message(), /Queued 1 title\(s\) for French/, 'no line to replace it');
+    page.failJobs = false;
+    page.jobs = [job({ waiting: 1 }, { target: 'fr' })];
+    await pick();
+    assert.equal(message(), '');
+    assert.deepEqual(page.lines(), ['French: Waiting in the queue.']);
+  },
+
+  async 'a viewer reads what happened to the request, and never a reason'() {
+    const page = await signedInPage('viewer', false);
+    const request = (state, more) => ({ target: null, state, running: false, updatedAt: today.toISOString(), reason: 'secret', ...more });
+    for (const [row, text] of [
+      [request('Pending'), 'Subtitles: Waiting for an admin to approve your request.'],
+      [request('Queued'), 'Subtitles: Approved, and waiting in the queue.'],
+      [request('Queued', { running: true }), 'Subtitles: Being made now.'],
+      [request('Completed'), `Subtitles: Your request was finished at ${at}.`],
+      [request('Declined'), `Subtitles: An admin declined your request at ${at}.`],
+      [request('Failed', { target: 'fr' }), `French: Your request failed at ${at}. Ask the admin of this server.`],
+    ]) {
+      page.requestStatus = { enabled: true, state: null, requests: [row] };
+      await page.openItem();
+      assert.deepEqual(page.lines(), [text]);
+    }
+    assert.ok(!page.requests.some(url => url.endsWith('/Jobs')), 'a viewer asked the admin endpoint');
+  },
+
+  async 'the lines of one user are not shown to the next'() {
+    const page = await signedInPage('admin', true);
+    page.jobs = [job({ running: 1 })];
+    await page.openItem();
+    page.signIn('viewer', false);
+    page.jobs = [job({ failed: 1 }, { reason: 'secret', endedAt: today.toISOString() })];
+    await page.tick(15000);
+    assert.deepEqual(page.lines(), ['Subtitles: Being made now.'], 'asked as the wrong user');
+    await page.openItem();
+    assert.deepEqual(page.lines(), []);
   },
 });
 

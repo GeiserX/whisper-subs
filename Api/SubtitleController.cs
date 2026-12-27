@@ -379,6 +379,32 @@ namespace WhisperSubs.Api
         }
 
         /// <summary>
+        /// The jobs for a title, or for the titles in a season, show or album, one row per target: how many wait,
+        /// run, or ended in the last day, and how. The item page shows it under the title.
+        /// </summary>
+        [HttpGet("Items/{itemId}/Jobs")]
+        public ActionResult GetItemJobs([FromRoute] string itemId)
+        {
+            if (!Guid.TryParse(itemId, out var guid)) return NotFound(new { error = "Item not found" });
+            return Ok(new
+            {
+                jobs = SubtitleQueueService.Instance.JobsFor(guid).Select(j => new
+                {
+                    target = j.Target,
+                    waiting = j.Waiting,
+                    running = j.Running,
+                    made = j.Made,
+                    nothingNew = j.NothingNew,
+                    failed = j.Failed,
+                    retrying = j.Retrying,
+                    progress = j.Progress,
+                    reason = j.Reason,
+                    endedAt = j.EndedAt
+                })
+            });
+        }
+
+        /// <summary>
         /// Gets the current queue status.
         /// </summary>
         [HttpGet("Queue")]

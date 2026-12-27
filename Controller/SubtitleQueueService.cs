@@ -134,6 +134,38 @@ namespace WhisperSubs.Controller
         /// </summary>
         internal System.Action<string, bool> JobEnded { get; set; } = SubtitleRequestStore.Instance.JobEnded;
 
+        // How jobs ended, for the item page. Guarded by _dispatchGate.
+        private readonly JobHistory _history = new();
+
+        // Why nothing in the queue can start, from a paused drain until the next job starts.
+        private string? _pausedReason;
+
+        /// <summary>The jobs for a title, or for the titles in a season, show or album, one row per target.</summary>
+        internal List<ItemJobs> JobsFor(System.Guid itemId)
+        {
+            lock (_dispatchGate)
+            {
+                var live = _lanes.Snapshot().Select(e => (e.Value, false))
+                    .Concat(_inFlight.Values.Where(w => w != null).Select(w => (w!, true)));
+                // One number for the whole server, so it says something about this job only when it runs alone.
+                var progress = _inFlight.Count == 1 && !IsTaskRunning ? _currentFileProgress : 0;
+                return _history.Summarize(itemId, live, progress, _pausedReason, System.DateTime.UtcNow);
+            }
+        }
+
+        /// <summary>Whether a job runs right now.</summary>
+        internal bool IsRunning(string key) => _inFlight.ContainsKey(key);
+
+        // A job leaves the queue for good. Called under _dispatchGate, before it is removed from queue.json.
+        private void EndJob(string key, SubtitleWorkItem? job, JobResult result, string? reason)
+        {
+            JobEnded(key, result == JobResult.Failed);
+            if (job != null) _history.Record(key, job.Item, job.Target, result, reason, System.DateTime.UtcNow);
+        }
+
+        /// <summary>What went wrong, for the admin: the cause when the exception only wraps it. Pure.</summary>
+        internal static string ReasonOf(System.Exception ex) => ex.InnerException?.Message ?? ex.Message;
+
         // What queue.json held when this process started, read before the first write to it and kept in every
         // write until RestoreQueue has put it in the lanes. Without it, a job queued right after a restart
         // replaced the saved queue. An entry leaves it as soon as the same job is live. Guarded by _dispatchGate.
@@ -622,13 +654,13 @@ namespace WhisperSubs.Controller
         /// item was re-queued, false if the retry budget was spent and it was dropped. Persists either way
         /// so the transition is durable.
         /// </summary>
-        internal bool RetryOrRelease(SubtitleWorkItem wi, int maxRetries)
+        internal bool RetryOrRelease(SubtitleWorkItem wi, int maxRetries, string? reason = null)
         {
             var key = IdentityKey(wi);
             var requeue = ShouldRetry(wi.RetryCount, maxRetries);
             lock (_dispatchGate)
             {
-                if (!requeue) JobEnded(key, true);
+                if (!requeue) EndJob(key, wi, JobResult.Failed, reason);
                 Release(key);
                 if (requeue)
                 {
@@ -715,11 +747,11 @@ namespace WhisperSubs.Controller
         /// uses this — it moves the item back to the lanes (see <see cref="RetryOrRelease"/>).
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Release + PersistQueue (requires Plugin.Instance) — persistence orchestration")]
-        internal void ReleaseInFlightAndPersist(string key, bool failed)
+        internal void ReleaseInFlightAndPersist(string key, JobResult result, string? reason = null)
         {
             lock (_dispatchGate)
             {
-                JobEnded(key, failed);
+                EndJob(key, _inFlight.GetValueOrDefault(key), result, reason);
                 Release(key);
                 PersistQueue();
             }
@@ -1011,7 +1043,8 @@ namespace WhisperSubs.Controller
                     {
                         if (_inFlight.ContainsKey(key) || _lanes.ContainsKey(key)) continue;
                         givenUp.Add((item.Name, entry.RetryCount));
-                        JobEnded(key, true);
+                        EndJob(key, new SubtitleWorkItem { Item = item, Language = entry.Language, Target = target },
+                            JobResult.Failed, "Jellyfin stopped each time while it ran.");
                     }
                     continue;
                 }
@@ -1278,7 +1311,7 @@ namespace WhisperSubs.Controller
                 // Deterministic fail-fast (broken config), NOT a transient kill — do not retry, just
                 // drop it. Release AND persist so the interrupted-in-flight snapshot on disk no longer
                 // lists it (otherwise it would restore as pending and re-fail every startup).
-                ReleaseInFlightAndPersist(IdentityKey(unservable), failed: true);
+                ReleaseInFlightAndPersist(IdentityKey(unservable), JobResult.Failed, "No configured worker can make this.");
                 logger.LogError("[Dispatch] No capable worker for {ItemName} — skipping", unservable.Item.Name);
             }
 
@@ -1359,6 +1392,7 @@ namespace WhisperSubs.Controller
                             // its retries. (Issue #185.)
                             var reason = pool.NoneAvailableReason(scan.UnavailableRequirement!.Value) ?? "No worker is available.";
                             _lastError = reason;
+                            _pausedReason = reason;
                             logger.LogError("[Dispatch] Paused with {Count} item(s) still queued — {Reason}",
                                 _lanes.Count, reason);
                             paused = true;
@@ -1389,6 +1423,8 @@ namespace WhisperSubs.Controller
                     // and Release below must use this same string.
                     var label = wi.Target == null ? wi.Item.Name : $"{wi.Item.Name} ({wi.Target})";
                     _currentItemName = label;
+                    _pausedReason = null;
+                    if (_inFlight.Count == 1) ResetFileProgress();   // else the last job's 100% shows until the engine starts
                     pool.SetCurrent(l.Key, label);   // "what's running where" — surfaced in the status panel
                     logger.LogInformation("[Dispatch] Processing {ItemName} [{Tier}] on {Worker} ({Remaining} remaining)",
                         label, wi.Tier, l.Worker.Name, _lanes.Count);
@@ -1411,19 +1447,20 @@ namespace WhisperSubs.Controller
                         var key = IdentityKey(wi);
                         try
                         {
+                            bool made;
                             if (wi.Target != null)
                             {
                                 // A translate job: only the translation pass, for its one target, on a worker
                                 // that lists it. The whisper language probe runs on a worker that transcribes,
                                 // under a lease: the job's own, or the probe lease taken with it.
-                                await manager.TranslateSubtitleAsync(
+                                made = await manager.TranslateSubtitleAsync(
                                     wi.Item, probeProvider, wi.Target, wi.Force,
                                     new PoolTargetEngines(pool, l, localWhisperTranslates: localWhisperTranslates, beforeTargetEngine: ReleaseProbe),
                                     cancellationToken);
                             }
                             else
                             {
-                                await manager.GenerateSubtitleAsync(
+                                made = await manager.GenerateSubtitleAsync(
                                     wi.Item, l.Worker.Provider, wi.Language, cancellationToken, wi.Force,
                                     new PoolTargetEngines(pool, l));
                             }
@@ -1432,7 +1469,10 @@ namespace WhisperSubs.Controller
                             // Completed — release the in-flight lease and persist so a crash can't restore
                             // a finished item as pending. (whisper-subs-1t0.)
                             // Generation skips a title whose file is gone, which made nothing.
-                            ReleaseInFlightAndPersist(key, failed: manager.ResolveMediaPath(wi.Item) == null);
+                            if (manager.ResolveMediaPath(wi.Item) == null)
+                                ReleaseInFlightAndPersist(key, JobResult.Failed, "The media file was not found.");
+                            else
+                                ReleaseInFlightAndPersist(key, made ? JobResult.Made : JobResult.NothingNew);
                         }
                         catch (System.OperationCanceledException)
                         {
@@ -1441,7 +1481,7 @@ namespace WhisperSubs.Controller
                             // bounded retry instead of losing it; RetryOrRelease moves it lanes⇄in-flight
                             // atomically under the gate (never both, never neither).
                             wi.Completion?.TrySetCanceled();
-                            if (RetryOrRelease(wi, maxRetries))
+                            if (RetryOrRelease(wi, maxRetries, "It was stopped before it finished."))
                                 logger.LogWarning("[Dispatch] {ItemName} was cancelled (task stopped / restart) — re-queued to retry (retry {Retry} of {Max})",
                                     wi.Item.Name, wi.RetryCount + 1, maxRetries);
                             else
@@ -1468,7 +1508,7 @@ namespace WhisperSubs.Controller
                             wi.Completion?.TrySetException(ex);
                             if (countProcessed) Interlocked.Increment(ref _processedCount);
                             logger.LogWarning("[Dispatch] {ItemName}: {Message}", wi.Item.Name, ex.Message);
-                            ReleaseInFlightAndPersist(key, failed: true);
+                            ReleaseInFlightAndPersist(key, JobResult.Failed, ex.Message);
                         }
                         catch (TranslationNotPossibleException ex)
                         {
@@ -1480,7 +1520,7 @@ namespace WhisperSubs.Controller
                             if (countProcessed) Interlocked.Increment(ref _processedCount);
                             Interlocked.Increment(ref _failedCount);
                             logger.LogWarning("[Dispatch] {Message}", ex.Message);
-                            ReleaseInFlightAndPersist(key, failed: true);
+                            ReleaseInFlightAndPersist(key, JobResult.Failed, ex.Message);
                         }
                         catch (System.Exception ex) when (l.Worker.Capabilities.IsLocal
                                                           && WhisperLaunchException.Find(ex) != null)
@@ -1514,7 +1554,7 @@ namespace WhisperSubs.Controller
                             // yet a processed/failed item, so a 4×-retried item must not inflate Processed/Failed
                             // by 4. The give-up branch — where the retry budget is finally spent — is the one
                             // that counts it once as processed+failed (mirrors the fail-fast unservable path).
-                            if (RetryOrRelease(wi, maxRetries))
+                            if (RetryOrRelease(wi, maxRetries, ReasonOf(ex)))
                             {
                                 logger.LogWarning("[Dispatch] {ItemName} failed — re-queued to retry (retry {Retry} of {Max})",
                                     wi.Item.Name, wi.RetryCount + 1, maxRetries);
@@ -1553,6 +1593,7 @@ namespace WhisperSubs.Controller
                 {
                     logger.LogWarning("[Dispatch] Paused with {Count} translate job(s) kept for the next run — no worker that makes their language is available",
                         parked.Count);
+                    _pausedReason = _lastError;
                     while (parked.TryDequeue(out var held)) RequeueWithoutRetry(held);
                     paused = true;
                 }

@@ -210,10 +210,11 @@ namespace WhisperSubs.Controller
         /// subtitle already exists" checks (#82) are bypassed so the user always gets fresh
         /// generation. The scheduled/auto path passes false. Resume/idempotency skips on the
         /// plugin's own partial output are unaffected.</param>
+        /// <returns>Whether at least one subtitle was written.</returns>
         [ExcludeFromCodeCoverage(Justification = "Orchestrates external processes (FFmpeg, whisper) and Jellyfin plugin APIs")]
         /// <param name="targetEngines">Where each Canary translation target gets its engine: the worker
         /// pool when the item runs on a leased worker, or null for a local crispasr install only.</param>
-        public async Task GenerateSubtitleAsync(BaseItem item, ISubtitleProvider provider, string language, CancellationToken cancellationToken, bool force = false,
+        public async Task<bool> GenerateSubtitleAsync(BaseItem item, ISubtitleProvider provider, string language, CancellationToken cancellationToken, bool force = false,
             ITranslationTargetEngines? targetEngines = null)
         {
             if (item == null) throw new ArgumentNullException(nameof(item));
@@ -221,12 +222,11 @@ namespace WhisperSubs.Controller
             // Route audio items to lyrics generation
             if (item is MediaBrowser.Controller.Entities.Audio.Audio)
             {
-                await GenerateLyricsAsync(item, provider, language, cancellationToken);
-                return;
+                return await GenerateLyricsAsync(item, provider, language, cancellationToken);
             }
 
             var mediaPath = ResolveMediaPath(item);
-            if (mediaPath == null) return;
+            if (mediaPath == null) return false;
 
             var languages = await ResolveLanguagesAsync(mediaPath, language, cancellationToken);
 
@@ -325,6 +325,7 @@ namespace WhisperSubs.Controller
             if (NotCoveredOnly(outcomes) is { } notCovered) throw notCovered;
 
             QueueMetadataRefresh(item);
+            return outcomes.Any(o => o.Outcome == GenerationOutcome.Succeeded);
         }
 
         /// <summary>
@@ -337,7 +338,7 @@ namespace WhisperSubs.Controller
         /// that failed. A job whose target is already there, or whose audio is already in it, skips.
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Orchestrates FFmpeg + whisper/crispasr through the existing passes; planning, route and outcome rules are unit-tested")]
-        public async Task TranslateSubtitleAsync(BaseItem item, ISubtitleProvider provider, string target, bool force,
+        public async Task<bool> TranslateSubtitleAsync(BaseItem item, ISubtitleProvider provider, string target, bool force,
             ITranslationTargetEngines engines, CancellationToken cancellationToken)
         {
             if (item is MediaBrowser.Controller.Entities.Audio.Audio)
@@ -393,6 +394,7 @@ namespace WhisperSubs.Controller
             {
                 _logger.LogInformation("Translate job for {ItemName} into {Target} made nothing: the subtitle is already there or not needed", item.Name, target);
             }
+            return result.Outcome == GenerationOutcome.Succeeded;
         }
 
         /// <summary>
@@ -2266,10 +2268,10 @@ namespace WhisperSubs.Controller
         /// and converting the SRT output to LRC format.
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Orchestrates FFmpeg + whisper processes for lyrics")]
-        private async Task GenerateLyricsAsync(BaseItem item, ISubtitleProvider provider, string language, CancellationToken cancellationToken)
+        private async Task<bool> GenerateLyricsAsync(BaseItem item, ISubtitleProvider provider, string language, CancellationToken cancellationToken)
         {
             var mediaPath = ResolveMediaPath(item);
-            if (mediaPath == null) return;
+            if (mediaPath == null) return false;
 
             // Resolve transcription language (use first detected or configured).
             // Jellyfin expects a single track.lrc sidecar, not per-language files.
@@ -2285,6 +2287,7 @@ namespace WhisperSubs.Controller
             }
 
             QueueMetadataRefresh(item);
+            return outcome == GenerationOutcome.Succeeded;
         }
 
         [ExcludeFromCodeCoverage(Justification = "Orchestrates FFmpeg + whisper processes for lyrics track")]

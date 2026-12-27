@@ -346,6 +346,26 @@ public class RequestStoreTests
     }
 
     [Fact]
+    public void LatestFor_ListsTheNewestRequestOfThatUser_ForADayAfterItEnded()
+    {
+        var store = new SubtitleRequestStore();
+        var film = Guid.NewGuid();
+        var day = TimeSpan.FromDays(1).Ticks;
+        SubtitleRequest Ask(string user, long now, string? target = null) => store.TryCreate(film.ToString("N"), "F", "Movie", "auto",
+            user, user, PriorityTier.Medium, 1, autoApprove: false, nowTicks: now, windowTicks: 1, dailyQuota: 0, activeCap: 0, globalCap: 0, target).Request!;
+
+        store.SetState(Ask("u", 10).Id, RequestState.Failed, 11);
+        store.SetState(Ask("u", 20).Id, RequestState.Declined, 21);
+        Ask("u", 5, "fr");
+        Ask("other", 30);
+
+        Assert.Equal(new (string?, RequestState)[] { (null, RequestState.Declined), ("fr", RequestState.Pending) },
+            store.LatestFor("u", film, 22).Select(r => (r.Target, r.State)));
+        Assert.Equal(new string?[] { "fr" }, store.LatestFor("u", film, 21 + day).Select(r => r.Target));
+        Assert.Empty(store.LatestFor("u", Guid.NewGuid(), 22));
+    }
+
+    [Fact]
     public void WaitsFor_IsFalseOnceTheJobEnded()
     {
         var store = new SubtitleRequestStore();

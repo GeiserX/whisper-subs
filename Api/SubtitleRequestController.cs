@@ -278,7 +278,7 @@ namespace WhisperSubs.Api
             }));
         }
 
-        /// <summary>This user's active request state for a specific item, or for the season, show or album it is in (drives the item-page badge).</summary>
+        /// <summary>This user's active request state for a specific item, or for the season, show or album it is in (drives the item-page badge), and their latest requests for that item.</summary>
         [HttpGet("Items/{itemId}/RequestStatus")]
         public async Task<ActionResult> GetItemRequestStatus([FromRoute] string itemId)
         {
@@ -312,7 +312,18 @@ namespace WhisperSubs.Api
             var mine = SubtitleRequestStore.Instance.FindCovering(
                 authInfo.User.Id.ToString("N"), guid, parents, isTitle: item?.IsFolder == false);
 
-            return Ok(new { enabled = true, state = mine?.State.ToString() });
+            // What the page says in words. The reason for a failure names server settings, so it stays with the admin.
+            var requests = SubtitleRequestStore.Instance
+                .LatestFor(authInfo.User.Id.ToString("N"), guid, DateTime.UtcNow.Ticks)
+                .Select(r => new
+                {
+                    target = r.Target,
+                    state = r.State.ToString(),
+                    running = r.Jobs.Any(SubtitleQueueService.Instance.IsRunning),
+                    updatedAt = new DateTime(r.UpdatedTicks, DateTimeKind.Utc)
+                });
+
+            return Ok(new { enabled = true, state = mine?.State.ToString(), requests });
         }
     }
 }
