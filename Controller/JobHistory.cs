@@ -122,10 +122,16 @@ namespace WhisperSubs.Controller
         private static Guid[] Containers(BaseItem item)
             => item is Episode e ? new[] { e.SeasonId, e.SeriesId, e.ParentId } : new[] { item.ParentId };
 
-        /// <summary>The first line of a reason, short enough for one line on a page.</summary>
+        /// <summary>
+        /// The first line of a reason, short enough for one line on a page. FFmpeg starts with its version and says
+        /// what went wrong last, so its last line replaces the version.
+        /// </summary>
         internal static string? Shorten(string? reason)
         {
-            var line = reason?.Split('\n')[0].Trim();
+            var lines = (reason ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var line = lines.FirstOrDefault();
+            var banner = line?.IndexOf("ffmpeg version", StringComparison.Ordinal) ?? -1;
+            if (banner >= 0 && lines.Length > 1) line = line![..banner] + lines[^1];
             return string.IsNullOrEmpty(line) ? null : line.Length <= 300 ? line : line[..299] + "…";
         }
     }

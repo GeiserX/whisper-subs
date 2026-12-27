@@ -93,6 +93,8 @@ public class JobHistoryTests
         Assert.Null(JobHistory.Shorten(" "));
         Assert.Null(JobHistory.Shorten(null));
         Assert.Equal(300, JobHistory.Shorten(new string('x', 999))!.Length);
+        Assert.Equal("FFmpeg failed with exit code 183. Error: film.mkv: Invalid data",
+            JobHistory.Shorten("FFmpeg failed with exit code 183. Error: ffmpeg version 8.1.3 Copyright\n  built with gcc\nfilm.mkv: Invalid data\n"));
         Assert.Equal("disk", SubtitleQueueService.ReasonOf(new Exception("wrapped", new Exception("disk"))));
         Assert.Equal("plain", SubtitleQueueService.ReasonOf(new Exception("plain")));
     }
