@@ -19,13 +19,13 @@ Last run: 2026-12-27, version 4.18.1.0, Jellyfin 12.4. The item page was also ch
 
 Outcomes: **done**; **done, minor** (reached, with a problem on the way); **with help** (reached, but the tester broke a rule of the test, for example by pressing something before reading the last picture, so the pass counts for less); **failed** (the goal was not met). "First result" is the time from the first page to the first useful answer.
 
-A journey that was walked again after a fix shows every outcome, oldest first.
+A journey that was walked again shows every outcome, oldest first. The second walk of the new admin used the published 4.18.1.0 from the public catalog, on an empty server.
 
 | Journey | Device | Outcomes | First result |
 |---|---|---|---|
-| New admin: get WhisperSubs on my server | desktop | with help | |
-| New admin: make it ready with the smallest download | desktop | failed: the engine size is never shown | |
-| New admin: subtitles for one film, and proof that they are there | desktop | failed: the subtitle was made, but not every part of the proof was seen | |
+| New admin: get WhisperSubs on my server | desktop | with help; done | 5 min 37 s (installed) |
+| New admin: make it ready with the smallest download | desktop | failed: the engine size is never shown; done, minor: the same gap, and the server was ready | |
+| New admin: subtitles for one film, and proof that they are there | desktop | failed: the subtitle was made, but not every part of the proof was seen; done, minor | 12 min 54 s (new subtitle, from an empty server) |
 | Admin without an engine: subtitles for a film | desktop | done, minor; with help | 49 s |
 | Admin without an engine: French text for a film | desktop | with help; with help | |
 | Admin without an engine: what does the server still need? | desktop | with help; with help | |
@@ -64,11 +64,12 @@ A second agent, who had not seen the scores, checked each finding against the pi
 
 ### Open
 
-All of these are `NEEDS-FIX`. The first four add something new to a page, so the maintainer decides on them.
+All of these are `NEEDS-FIX`. The ones for the maintainer add something new to a page.
 
 | Severity | What people met | Fixed when | Who |
 |---|---|---|---|
 | major | Pressing "Subtitles" again gives the same message as the first time. Nobody can tell what the second press did. The film page also shows no progress and no "done". | The film page shows the state of the last job: waiting, running, done, skipped or failed. | maintainer |
+| major | "CPU Only" turns into "CPU (Compatibility)" after the download, without a word. Nobody can tell which build is installed. | The page says which build it picked and why. | any contributor |
 | minor | The settings page never says "ready" or "not set up yet". It opens with "Connect an akou server", and making subtitles on the same server is folded away. | One line at the top says what works and what is missing. | maintainer |
 | minor | A viewer has no list of requests, and "Awaiting approval" does not say who answers or how to cancel. | A viewer can see and cancel their own requests. | maintainer |
 | minor | Nothing tells the admin that a request waits. "User Requests" sits near the end of a long page. | A count of open requests shows at the top of the settings page. | maintainer |
@@ -78,11 +79,11 @@ All of these are `NEEDS-FIX`. The first four add something new to a page, so the
 | minor | "Translate into…" offers languages whose engine is not installed. The message then uses codes such as "fr" and has no link. | The list marks what is not installed, and the message uses names. | any contributor |
 | minor | French is set up under the heading "Translation to English". | It has its own heading. | any contributor |
 | minor | No engine size is shown before the download. One model shows as 78 MB and as 74.1 MB. After a download the model list jumps back to a 574 MB model. | Sizes are shown once, in one unit, and the choice stays. | any contributor |
-| minor | "CPU Only" turns into "CPU (Compatibility)" without a word. | The page says which build it picked and why. | any contributor |
 | minor | A green tick sits beside "Whisper" while the engine is not installed. | The tick means "installed". | any contributor |
 | cosmetic | "Downloaded successfully" and "Not installed" show together for a few seconds. | | any contributor |
 | cosmetic | An arrow without a function shows at the top right of the settings page. It comes from the lists further down. | | any contributor |
 | cosmetic | The language list is white on Jellyfin's dark theme. | | any contributor |
+| cosmetic | The engine and model lists on the settings page have no name that a screen reader can read. | Both lists have a label. | any contributor |
 
 Not settled: choosing a language with the keyboard may start a job on the first letter. No tester did it, so it is untested.
 
@@ -99,7 +100,6 @@ Jellyfin's own, not this plugin: a click on a poster plays the film, and a watch
 
 - Every walk used a Linux ARM server, the CPU engine and the smallest model, on short test films.
 - Not walked: the HTTP API, remote workers, forced subtitles, song lyrics, vocal separation, French or any other Canary target with its engine installed, Windows, a read-only web root, a Jellyfin language other than English.
-- For the install walk a local copy of the plugin catalog stood in for the public one, because the version was not published yet.
 - Viewers' requests were created by the walks themselves, or through the public API for one repeat walk.
 
 ## What only a person can tell
