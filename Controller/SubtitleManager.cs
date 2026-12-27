@@ -3415,6 +3415,7 @@ namespace WhisperSubs.Controller
             string mediaPath, int audioStreamIndex, CancellationToken cancellationToken)
             => Math.Max(0, await ProbeAudioStartAsync(mediaPath, audioStreamIndex, cancellationToken) ?? 0);
 
+        [ExcludeFromCodeCoverage(Justification = "Spawns FFprobe process for audio start_time query")]
         internal virtual async Task<double?> ProbeAudioStartAsync(string mediaPath, int audioStreamIndex, CancellationToken cancellationToken)
         {
             var ffprobePath = FindFfprobeExecutable();
