@@ -90,27 +90,37 @@ namespace WhisperSubs.Controller
             ILogger logger)
         {
             var queue = SubtitleQueueService.Instance;
-            foreach (var request in SubtitleRequestStore.Instance.TakeInterrupted())
+            foreach (var (request, jobs) in SubtitleRequestStore.Instance.TakeInterrupted())
             {
-                try
+                if (jobs == null)
                 {
-                    if (request.Jobs == null)
+                    try
                     {
                         QueueTitles(request, config, libraryManager, logger);   // saved by an older version
-                        continue;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "[Request] Could not resume the request for {Item}", request.ItemName);
                     }
 
-                    var language = request.Target == null ? request.Language : "auto";
-                    foreach (var job in request.Jobs.ToList())
-                    {
-                        var item = SubtitleQueueService.ItemIdOf(job) is { } id ? libraryManager.GetItemById(id) : null;
-                        if (item != null) queue.Enqueue(item, language, request.Tier, target: request.Target);
-                        else queue.JobEnded(job, true);   // no longer in the library
-                    }
+                    continue;
                 }
-                catch (Exception ex)
+
+                var language = request.Target == null ? request.Language : "auto";
+                foreach (var job in jobs)
                 {
-                    logger.LogError(ex, "[Request] Could not resume the request for {Item}", request.ItemName);
+                    BaseItem? item = null;
+                    try
+                    {
+                        item = SubtitleQueueService.ItemIdOf(job) is { } id ? libraryManager.GetItemById(id) : null;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "[Request] Could not look up a title of the request for {Item}", request.ItemName);
+                    }
+
+                    if (item != null) queue.Enqueue(item, language, request.Tier, target: request.Target);
+                    else queue.JobEnded(job, true);   // no longer in the library
                 }
             }
         }

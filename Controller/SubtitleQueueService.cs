@@ -134,7 +134,7 @@ namespace WhisperSubs.Controller
 
         // What queue.json held when this process started, read before the first write to it and kept in every
         // write until RestoreQueue has put it in the lanes. Without it, a job queued right after a restart
-        // replaced the saved queue. Guarded by _dispatchGate.
+        // replaced the saved queue. An entry leaves it as soon as the same job is live. Guarded by _dispatchGate.
         private (List<QueueEntry> Pending, List<QueueEntry> InFlight)? _saved;
         private bool _savedRestored;
 
@@ -516,6 +516,10 @@ namespace WhisperSubs.Controller
         /// <summary>The identity of a work item: its item, language and, for a translate job, its target.</summary>
         internal static string IdentityKey(SubtitleWorkItem wi) => IdentityKey(wi.Item.Id, wi.Language, wi.Target);
 
+        /// <summary>The identity of a queue.json entry, equal to that of the work item it was written from.</summary>
+        internal static string IdentityKey(QueueEntry e)
+            => IdentityKey(System.Guid.TryParse(e.ItemId, out var id) ? id : default, e.Language, e.Target);
+
         /// <summary>A translate job's target, trimmed and lower-case; null for a normal generate job.</summary>
         internal static string? NormalizeJobTarget(string? target)
             => string.IsNullOrWhiteSpace(target) ? null : target.Trim().ToLowerInvariant();
@@ -836,11 +840,12 @@ namespace WhisperSubs.Controller
         /// wedges ALL subtitle generation on every restart. <paramref name="maxRetries"/> is the same cap the
         /// dispatcher uses (config.JobMaxRetries).
         /// </summary>
+        /// <returns>False when the saved queue could not be read or restored; the next call tries again.</returns>
         [ExcludeFromCodeCoverage(Justification = "Requires Plugin.Instance + ILibraryManager; the restore decision is the unit-tested RestoreFromEntries")]
-        public int RestoreQueue(ILibraryManager libraryManager, ILogger logger, int maxRetries)
+        public bool RestoreQueue(ILibraryManager libraryManager, ILogger logger, int maxRetries)
         {
             var path = QueueFilePath;
-            if (string.IsNullOrEmpty(path)) return 0;
+            if (string.IsNullOrEmpty(path)) return true;
 
             try
             {
@@ -848,8 +853,9 @@ namespace WhisperSubs.Controller
                 List<QueueEntry> pending, inFlight;
                 lock (_dispatchGate)
                 {
-                    if (_savedRestored) return 0;
-                    (pending, inFlight) = ReadSavedLocked(path);
+                    if (_savedRestored) return true;
+                    var saved = ReadSavedLocked(path);
+                    (pending, inFlight) = (saved.Pending.ToList(), saved.InFlight.ToList());
                 }
 
                 // An interrupted in-flight lease is redone — but BOUNDED (see RestoreFromEntries): it consumed
@@ -864,7 +870,7 @@ namespace WhisperSubs.Controller
                     _saved = null;
                     PersistQueue();   // so a lease given up on is not read again at the next start
                 }
-                if (pending.Count + inFlight.Count == 0) return 0;
+                if (pending.Count + inFlight.Count == 0) return true;
 
                 foreach (var (name, retryCount) in givenUp)
                 {
@@ -876,12 +882,12 @@ namespace WhisperSubs.Controller
                 logger.LogInformation(
                     "[Queue] Restored {Count} of {Total} saved items ({Pending} pending + {InFlight} interrupted in-flight; {Dropped} in-flight given up at the {Max}-retry cap)",
                     restored, pending.Count + inFlight.Count, pending.Count, inFlight.Count, givenUp.Count, maxRetries);
-                return restored;
+                return true;
             }
             catch (System.Exception ex)
             {
                 logger.LogWarning(ex, "[Queue] Failed to restore queue from {Path}", path);
-                return 0;
+                return false;
             }
         }
 
@@ -957,8 +963,11 @@ namespace WhisperSubs.Controller
                 // leases never started, so ShouldRestore always keeps them (unincremented).
                 if (!ShouldRestore(wasInFlight, entry.RetryCount, maxRetries))
                 {
+                    bool live;
+                    lock (_dispatchGate) live = _inFlight.ContainsKey(key) || _lanes.ContainsKey(key);
+                    if (live) continue;
                     givenUp.Add((item.Name, entry.RetryCount));
-                    if (!_lanes.ContainsKey(key)) JobEnded(key, true);
+                    JobEnded(key, true);
                     continue;
                 }
 
@@ -1048,6 +1057,9 @@ namespace WhisperSubs.Controller
                 if (!_savedRestored)
                 {
                     var saved = ReadSavedLocked(path);
+                    var live = pending.Concat(inFlight).Select(IdentityKey).ToHashSet();
+                    saved.Pending.RemoveAll(e => live.Contains(IdentityKey(e)));
+                    saved.InFlight.RemoveAll(e => live.Contains(IdentityKey(e)));
                     pending.AddRange(saved.Pending);
                     inFlight.AddRange(saved.InFlight);
                 }

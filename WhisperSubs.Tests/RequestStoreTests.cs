@@ -338,7 +338,7 @@ public class RequestStoreTests
         Create(store, "alice", "new", auto: true);
         store.JobEnded("x|auto", failed: true);   // given up on while the queue was restored: not run again
 
-        Assert.Equal(new[] { "old" }, store.TakeInterrupted().Select(r => r.Id));
+        Assert.Equal(new[] { "old" }, store.TakeInterrupted().Select(r => r.Request.Id));
         Assert.Empty(store.TakeInterrupted());
         Assert.Equal(RequestState.Failed, store.GetById("closed")!.State);
     }

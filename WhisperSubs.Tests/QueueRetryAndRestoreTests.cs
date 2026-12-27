@@ -407,6 +407,16 @@ public class QueueRetryAndRestoreTests
         Assert.False(store.TrackJobs(request.Id, new[] { key }, 1));   // closed for good
     }
 
+    // The saved queue drops an entry once the same job is live, so both must have the same identity.
+    [Theory]
+    [InlineData("en", null)]
+    [InlineData("auto", "es")]
+    public void ASavedEntry_HasTheIdentityOfItsJob(string language, string? target)
+    {
+        var job = new SubtitleWorkItem { Item = NewItem(), Language = language, Target = target };
+        Assert.Equal(SubtitleQueueService.IdentityKey(job), SubtitleQueueService.IdentityKey(SubtitleQueueService.ToEntry(job, 1)));
+    }
+
     [Fact]
     public void ItemIdOf_ReadsTheItemBackFromAJob()
     {

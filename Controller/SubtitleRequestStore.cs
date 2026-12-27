@@ -301,13 +301,15 @@ namespace WhisperSubs.Controller
         /// <summary>
         /// The approved requests that were still open when Jellyfin last stopped, once per start. Their jobs
         /// are queued again: the queue may have lost them, and versions before 4.18.1 never closed a request.
+        /// The jobs are a copy, because a running job can end while the caller walks through them.
         /// </summary>
-        internal List<SubtitleRequest> TakeInterrupted()
+        internal List<(SubtitleRequest Request, List<string>? Jobs)> TakeInterrupted()
         {
             lock (_gate)
             {
                 EnsureRestoredLocked();
-                var open = _requests.Where(r => _interrupted.Contains(r.Id) && r.State == RequestState.Queued).ToList();
+                var open = _requests.Where(r => _interrupted.Contains(r.Id) && r.State == RequestState.Queued)
+                    .Select(r => (r, r.Jobs?.ToList())).ToList();
                 _interrupted.Clear();
                 return open;
             }
