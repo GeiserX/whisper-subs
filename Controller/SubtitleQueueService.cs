@@ -132,6 +132,12 @@ namespace WhisperSubs.Controller
         /// </summary>
         internal System.Action<string, bool> JobEnded { get; set; } = SubtitleRequestStore.Instance.JobEnded;
 
+        // What queue.json held when this process started, read before the first write to it and kept in every
+        // write until RestoreQueue has put it in the lanes. Without it, a job queued right after a restart
+        // replaced the saved queue. Guarded by _dispatchGate.
+        private (List<QueueEntry> Pending, List<QueueEntry> InFlight)? _saved;
+        private bool _savedRestored;
+
         // Serialises the queue↔in-flight transition so the invariant "an identity is queued XOR in-flight"
         // holds atomically: the dispatcher's dequeue+reserve and Enqueue's in-flight-check+lane-add run
         // under this one lock. Without it (the two touch _lanes and _inFlight under different locks) a
@@ -503,6 +509,10 @@ namespace WhisperSubs.Controller
             return t == null ? key : key + "|>" + t;
         }
 
+        /// <summary>The item in an <see cref="IdentityKey(System.Guid, string, string)"/>; null when it is not one.</summary>
+        internal static System.Guid? ItemIdOf(string key)
+            => System.Guid.TryParseExact(key.Split('|')[0], "N", out var id) ? id : null;
+
         /// <summary>The identity of a work item: its item, language and, for a translate job, its target.</summary>
         internal static string IdentityKey(SubtitleWorkItem wi) => IdentityKey(wi.Item.Id, wi.Language, wi.Target);
 
@@ -671,7 +681,7 @@ namespace WhisperSubs.Controller
         /// uses this — it moves the item back to the lanes (see <see cref="RetryOrRelease"/>).
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Release + PersistQueue (requires Plugin.Instance) — persistence orchestration")]
-        private void ReleaseInFlightAndPersist(string key, bool failed)
+        internal void ReleaseInFlightAndPersist(string key, bool failed)
         {
             lock (_dispatchGate)
             {
@@ -830,21 +840,31 @@ namespace WhisperSubs.Controller
         public int RestoreQueue(ILibraryManager libraryManager, ILogger logger, int maxRetries)
         {
             var path = QueueFilePath;
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return 0;
+            if (string.IsNullOrEmpty(path)) return 0;
 
             try
             {
-                var json = File.ReadAllText(path);
+                // Once per start: from then on the file only mirrors what this process already holds.
+                List<QueueEntry> pending, inFlight;
+                lock (_dispatchGate)
+                {
+                    if (_savedRestored) return 0;
+                    (pending, inFlight) = ReadSavedLocked(path);
+                }
 
-                // Parse either shape: v2 = { Version, Pending[], InFlight[] }; legacy v1 = a bare
-                // QueueEntry[] (all pending). An interrupted in-flight lease is redone — but BOUNDED (see
-                // RestoreFromEntries): it consumed one attempt, so it comes back at RetryCount+1 and is
-                // dropped once out of budget, killing the hard-kill boot-loop.
-                var (pending, inFlight) = ParseQueueFile(json);
-                if (pending.Count + inFlight.Count == 0) return 0;
-
+                // An interrupted in-flight lease is redone — but BOUNDED (see RestoreFromEntries): it consumed
+                // one attempt, so it comes back at RetryCount+1 and is dropped once out of budget, killing the
+                // hard-kill boot-loop.
                 var (restored, givenUp) = RestoreFromEntries(
                     pending, inFlight, maxRetries, guid => libraryManager.GetItemById(guid));
+
+                lock (_dispatchGate)
+                {
+                    _savedRestored = true;
+                    _saved = null;
+                    PersistQueue();   // so a lease given up on is not read again at the next start
+                }
+                if (pending.Count + inFlight.Count == 0) return 0;
 
                 foreach (var (name, retryCount) in givenUp)
                 {
@@ -863,6 +883,32 @@ namespace WhisperSubs.Controller
                 logger.LogWarning(ex, "[Queue] Failed to restore queue from {Path}", path);
                 return 0;
             }
+        }
+
+        /// <summary>
+        /// The queue the previous process saved, read from disk once. Either shape: v2 =
+        /// <c>{ Version, Pending[], InFlight[] }</c>; legacy v1 = a bare array, all pending. A file that is not
+        /// a queue counts as empty; one that cannot be read throws, and is read again next time.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Reads queue.json from disk; the parse is the unit-tested ParseQueueFile")]
+        private (List<QueueEntry> Pending, List<QueueEntry> InFlight) ReadSavedLocked(string path)
+        {
+            if (_saved is { } known) return known;
+            var saved = (new List<QueueEntry>(), new List<QueueEntry>());
+            if (File.Exists(path))
+            {
+                var json = File.ReadAllText(path);
+                try
+                {
+                    saved = ParseQueueFile(json);
+                }
+                catch (JsonException)
+                {
+                    // Nothing to save from a damaged file.
+                }
+            }
+            _saved = saved;
+            return saved;
         }
 
         /// <summary>
@@ -903,13 +949,16 @@ namespace WhisperSubs.Controller
                 if (target != null && !WorkerTargets.IsValidTarget(target)) continue;
                 var key = IdentityKey(item.Id, entry.Language, target);
 
+                // Already running in this process, which decides how it ends.
+                if (_inFlight.ContainsKey(key)) continue;
+
                 // An in-flight lease already at/over the cap is given up on — NOT re-enqueued — so a job that
                 // is SIGKILL'd mid-transcription every restart (OOM) can't boot-loop the whole queue. Pending
                 // leases never started, so ShouldRestore always keeps them (unincremented).
                 if (!ShouldRestore(wasInFlight, entry.RetryCount, maxRetries))
                 {
                     givenUp.Add((item.Name, entry.RetryCount));
-                    JobEnded(key, true);
+                    if (!_lanes.ContainsKey(key)) JobEnded(key, true);
                     continue;
                 }
 
@@ -929,7 +978,6 @@ namespace WhisperSubs.Controller
                 };
                 lock (_dispatchGate)
                 {
-                    // The task restores again on every run, when the file also lists what is running right now.
                     if (_inFlight.ContainsKey(key)) continue;
                     if (_lanes.Enqueue(key, (int)tier, lease, MergeWork) == LaneEnqueueOutcome.Added) restored++;
                 }
@@ -996,6 +1044,13 @@ namespace WhisperSubs.Controller
                     .Where(w => w != null)
                     .Select(w => ToEntry(w!, (int)w!.Tier))
                     .ToList();
+
+                if (!_savedRestored)
+                {
+                    var saved = ReadSavedLocked(path);
+                    pending.AddRange(saved.Pending);
+                    inFlight.AddRange(saved.InFlight);
+                }
 
                 var json = SerializeQueueFile(pending, inFlight);
                 lock (_fileLock)

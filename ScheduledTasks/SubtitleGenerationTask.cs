@@ -115,7 +115,7 @@ namespace WhisperSubs.ScheduledTasks
 
             var queue = SubtitleQueueService.Instance;
             queue.RestoreQueue(_libraryManager, _logger, config.JobMaxRetries);
-            SubtitleRequestService.ResumeInterrupted(config, _libraryManager, _loggerFactory, _logger);
+            SubtitleRequestService.ResumeInterrupted(config, _libraryManager, _logger);
             if (queue.PriorityCount == 0) return;
 
             var manager = new SubtitleManager(_libraryManager, _loggerFactory.CreateLogger<SubtitleManager>());
@@ -142,11 +142,11 @@ namespace WhisperSubs.ScheduledTasks
             // Restore persisted queue from disk (survives restarts). Pass the retry cap so an in-flight lease
             // that was killed mid-transcription is restored as one consumed attempt (RetryCount+1) and given
             // up on once out of budget — otherwise an item that OOM-kills every run boot-loops the queue.
-            var restored = queue.RestoreQueue(_libraryManager, _logger, config.JobMaxRetries);
-            SubtitleRequestService.ResumeInterrupted(config, _libraryManager, _loggerFactory, _logger);
-            if (restored > 0)
+            queue.RestoreQueue(_libraryManager, _logger, config.JobMaxRetries);
+            SubtitleRequestService.ResumeInterrupted(config, _libraryManager, _logger);
+            if (queue.PriorityCount > 0)
             {
-                _logger.LogInformation("Draining {Count} restored priority items before auto-generation", restored);
+                _logger.LogInformation("Draining {Count} priority items before auto-generation", queue.PriorityCount);
                 await queue.DrainPriorityAsync(manager, pool, requirements, config.JobMaxRetries, _logger, cancellationToken);
             }
 

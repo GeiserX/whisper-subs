@@ -21,15 +21,31 @@ namespace WhisperSubs.Controller
     public static class SubtitleRequestService
     {
         /// <summary>
-        /// Expands an approved request to its titles and queues one job for each at the request's tier; with a
-        /// target, one translate job per video. Returns the number of newly queued jobs. The request closes when
-        /// its last job ends, and at once, as Failed, when there is nothing to queue or queueing throws.
+        /// Queues an approved request (see <see cref="QueueTitles"/>) and starts the drain worker. Returns the
+        /// number of newly queued jobs.
         /// </summary>
         public static int EnqueueRequest(
             SubtitleRequest request,
             PluginConfiguration config,
             ILibraryManager libraryManager,
             ILoggerFactory loggerFactory,
+            ILogger logger)
+        {
+            var queued = QueueTitles(request, config, libraryManager, logger);
+            var manager = new SubtitleManager(libraryManager, loggerFactory.CreateLogger<SubtitleManager>());
+            SubtitleQueueService.Instance.EnsureDispatching(manager, config, loggerFactory, logger, CancellationToken.None);
+            return queued;
+        }
+
+        /// <summary>
+        /// Expands an approved request to its titles and queues one job for each at the request's tier; with a
+        /// target, one translate job per video. The request closes when its last job ends, and at once, as
+        /// Failed, when there is nothing to queue or queueing throws.
+        /// </summary>
+        private static int QueueTitles(
+            SubtitleRequest request,
+            PluginConfiguration config,
+            ILibraryManager libraryManager,
             ILogger logger)
         {
             var store = SubtitleRequestStore.Instance;
@@ -42,16 +58,14 @@ namespace WhisperSubs.Controller
 
                 // A translate job reads the language from the audio.
                 var language = request.Target == null ? request.Language : "auto";
-                store.TrackJobs(request.Id,
-                    leaves.Select(l => SubtitleQueueService.IdentityKey(l.Id, language, request.Target)), DateTime.UtcNow.Ticks);
-                if (leaves.Count == 0) return 0;
+                if (!store.TrackJobs(request.Id,
+                        leaves.Select(l => SubtitleQueueService.IdentityKey(l.Id, language, request.Target)), DateTime.UtcNow.Ticks))
+                {
+                    return 0;
+                }
 
-                var queue = SubtitleQueueService.Instance;
                 // Never forced: a user request keeps an existing subtitle or translation.
-                var queued = leaves.Count(leaf => queue.Enqueue(leaf, language, request.Tier, target: request.Target));
-
-                var manager = new SubtitleManager(libraryManager, loggerFactory.CreateLogger<SubtitleManager>());
-                queue.EnsureDispatching(manager, config, loggerFactory, logger, CancellationToken.None);
+                var queued = leaves.Count(leaf => SubtitleQueueService.Instance.Enqueue(leaf, language, request.Tier, target: request.Target));
 
                 logger.LogInformation("[Request] Enqueued {Queued} of {Total} item(s) for {ItemId} [{Tier}]",
                     queued, leaves.Count, request.ItemId, request.Tier);
@@ -66,19 +80,33 @@ namespace WhisperSubs.Controller
 
         /// <summary>
         /// Queues the approved requests again that were still open when Jellyfin last stopped. Runs once per
-        /// start, after the saved queue is restored, so a job already in it keeps its retry count.
+        /// start, after the saved queue is restored, so a job already in it keeps its retry count. Only the jobs
+        /// a request still waits for are queued: one that was given up on, because it stops Jellyfin on every
+        /// run, must not come back. The caller starts the drain.
         /// </summary>
         public static void ResumeInterrupted(
             PluginConfiguration config,
             ILibraryManager libraryManager,
-            ILoggerFactory loggerFactory,
             ILogger logger)
         {
+            var queue = SubtitleQueueService.Instance;
             foreach (var request in SubtitleRequestStore.Instance.TakeInterrupted())
             {
                 try
                 {
-                    EnqueueRequest(request, config, libraryManager, loggerFactory, logger);
+                    if (request.Jobs == null)
+                    {
+                        QueueTitles(request, config, libraryManager, logger);   // saved by an older version
+                        continue;
+                    }
+
+                    var language = request.Target == null ? request.Language : "auto";
+                    foreach (var job in request.Jobs.ToList())
+                    {
+                        var item = SubtitleQueueService.ItemIdOf(job) is { } id ? libraryManager.GetItemById(id) : null;
+                        if (item != null) queue.Enqueue(item, language, request.Tier, target: request.Target);
+                        else queue.JobEnded(job, true);   // no longer in the library
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -252,19 +252,21 @@ namespace WhisperSubs.Controller
 
         /// <summary>
         /// Records the jobs an approved request waits for. Called before they are queued, so none can end
-        /// unnoticed. With no job there is nothing to make, and the request closes as Failed.
+        /// unnoticed. With no job there is nothing to make, and the request closes as Failed. Returns whether
+        /// the request waits for them.
         /// </summary>
-        internal void TrackJobs(string id, IEnumerable<string> jobs, long nowTicks)
+        internal bool TrackJobs(string id, IEnumerable<string> jobs, long nowTicks)
         {
             lock (_gate)
             {
                 EnsureRestoredLocked();
                 var r = _requests.FirstOrDefault(x => x.Id == id && x.State == RequestState.Queued);
-                if (r == null) return;
+                if (r == null) return false;
                 r.Jobs = jobs.Distinct().ToList();
                 r.JobFailed = r.Jobs.Count == 0;
                 CloseIfDoneLocked(r, nowTicks);
                 Persist();
+                return r.State == RequestState.Queued;
             }
         }
 
