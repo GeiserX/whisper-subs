@@ -111,6 +111,9 @@ namespace WhisperSubs.Controller
         // realistic quota window so they never affect a live quota count).
         private const int TerminalRetentionDays = 30;
 
+        /// <summary>How long after approval a request may be settled. See <see cref="Settle"/>.</summary>
+        internal static readonly TimeSpan SettleGrace = TimeSpan.FromSeconds(30);
+
         internal SubtitleRequestStore() { }
 
         /// <summary>Count of active (pending + queued) requests across all users — for the global cap.</summary>
@@ -234,6 +237,28 @@ namespace WhisperSubs.Controller
                 Persist();
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Moves approved requests whose work is over to Completed or Failed, so they stop counting as active.
+        /// <paramref name="outcomeOf"/> gives a request's outcome, or null while it still has work; it runs
+        /// outside the lock. A request approved less than <see cref="SettleGrace"/> ago is left alone: it is
+        /// marked Queued just before its items enter the queue.
+        /// </summary>
+        /// <param name="userId">Only this user's requests; null for everyone's.</param>
+        internal int Settle(Func<SubtitleRequest, RequestState?> outcomeOf, long nowTicks, string? userId = null)
+        {
+            List<SubtitleRequest> approved;
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                approved = _requests.Where(r => r.State == RequestState.Queued
+                    && (userId == null || r.UserId == userId)
+                    && nowTicks - r.UpdatedTicks >= SettleGrace.Ticks).ToList();
+            }
+
+            return approved.Count(r => outcomeOf(r) is { } outcome
+                && TryTransition(r.Id, RequestState.Queued, outcome, nowTicks, out _));
         }
 
         public SubtitleRequest? GetById(string id)

@@ -832,6 +832,7 @@ namespace WhisperSubs.Api
         [HttpGet("Requests")]
         public ActionResult GetAllRequests()
         {
+            SubtitleRequestService.SettleFinished(Plugin.Instance.Configuration, _libraryManager, _loggerFactory, _logger);
             var requests = SubtitleRequestStore.Instance.GetAll();
             return Ok(requests.Select(r => new
             {

@@ -126,6 +126,12 @@ namespace WhisperSubs.Controller
         // is never null in production.
         private readonly ConcurrentDictionary<string, SubtitleWorkItem?> _inFlight = new();
 
+        // Jobs that ended without a subtitle since this process started, so a request can say so. Cleared
+        // for a job when it is queued again.
+        private readonly ConcurrentDictionary<string, byte> _gaveUp = new();
+
+        private int _restoreStarted;
+
         // Serialises the queue↔in-flight transition so the invariant "an identity is queued XOR in-flight"
         // holds atomically: the dispatcher's dequeue+reserve and Enqueue's in-flight-check+lane-add run
         // under this one lock. Without it (the two touch _lanes and _inFlight under different locks) a
@@ -530,6 +536,23 @@ namespace WhisperSubs.Controller
         // caller that only needs to claim the identity. Stores null, which PersistQueue skips.
         internal bool TryReserve(string key) => TryReserve(key, null);
 
+        /// <summary>Records that a job ended without a subtitle and will not be tried again.</summary>
+        internal void MarkGivenUp(string key) => _gaveUp[key] = 0;
+
+        /// <summary>
+        /// How the work behind an approved request ended: null while any of its jobs is queued or running,
+        /// Failed when one was given up on or there is nothing left to work on, else Completed.
+        /// </summary>
+        internal RequestState? OutcomeOf(IReadOnlyCollection<string> keys)
+        {
+            // Under the gate, because a job that is retried is for a moment in neither place.
+            lock (_dispatchGate)
+            {
+                if (keys.Any(k => _inFlight.ContainsKey(k) || _lanes.ContainsKey(k))) return null;
+            }
+            return keys.Count == 0 || keys.Any(_gaveUp.ContainsKey) ? RequestState.Failed : RequestState.Completed;
+        }
+
         // Release after processing (or on failure/cancel) so the same work can be requested again later.
         internal void Release(string key) => _inFlight.TryRemove(key, out _);
 
@@ -591,6 +614,10 @@ namespace WhisperSubs.Controller
                         RetryCount = wi.RetryCount + 1,
                         Target = wi.Target
                     }, MergeWork);
+                }
+                else
+                {
+                    MarkGivenUp(key);
                 }
                 PersistQueue();
                 return requeue;
@@ -717,6 +744,7 @@ namespace WhisperSubs.Controller
                 // Always persist: even a Duplicate outcome can have OR-merged Force or promoted the tier onto
                 // the existing entry via MergeWork, so queue.json must be rewritten to survive a restart —
                 // otherwise an explicit forced re-request could silently revert to non-forced on restore (#112).
+                _gaveUp.TryRemove(key, out _);
                 PersistQueue();
                 return outcome == LaneEnqueueOutcome.Added;
             }
@@ -819,6 +847,7 @@ namespace WhisperSubs.Controller
         [ExcludeFromCodeCoverage(Justification = "Requires Plugin.Instance + ILibraryManager; the restore decision is the unit-tested RestoreFromEntries")]
         public int RestoreQueue(ILibraryManager libraryManager, ILogger logger, int maxRetries)
         {
+            Interlocked.Exchange(ref _restoreStarted, 1);
             var path = QueueFilePath;
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return 0;
 
@@ -854,6 +883,15 @@ namespace WhisperSubs.Controller
                 return 0;
             }
         }
+
+        /// <summary>
+        /// Restores the saved queue unless this process already has. The scheduled task restores it only when
+        /// auto-generation is on, so with it off (the default) approved requests would wait forever after a
+        /// restart.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Requires Plugin.Instance + ILibraryManager; see RestoreQueue")]
+        public int RestoreQueueOnce(ILibraryManager libraryManager, ILogger logger, int maxRetries)
+            => Volatile.Read(ref _restoreStarted) == 1 ? 0 : RestoreQueue(libraryManager, logger, maxRetries);
 
         /// <summary>
         /// The restore core (whisper-subs-1t0), separated from <see cref="RestoreQueue"/> so it is
@@ -1151,6 +1189,7 @@ namespace WhisperSubs.Controller
                 // Deterministic fail-fast (broken config), NOT a transient kill — do not retry, just
                 // drop it. Release AND persist so the interrupted-in-flight snapshot on disk no longer
                 // lists it (otherwise it would restore as pending and re-fail every startup).
+                MarkGivenUp(IdentityKey(unservable));
                 ReleaseInFlightAndPersist(IdentityKey(unservable));
                 logger.LogError("[Dispatch] No capable worker for {ItemName} — skipping", unservable.Item.Name);
             }
@@ -1340,6 +1379,7 @@ namespace WhisperSubs.Controller
                             wi.Completion?.TrySetException(ex);
                             if (countProcessed) Interlocked.Increment(ref _processedCount);
                             logger.LogWarning("[Dispatch] {ItemName}: {Message}", wi.Item.Name, ex.Message);
+                            MarkGivenUp(key);
                             ReleaseInFlightAndPersist(key);
                         }
                         catch (TranslationNotPossibleException ex)
@@ -1352,6 +1392,7 @@ namespace WhisperSubs.Controller
                             if (countProcessed) Interlocked.Increment(ref _processedCount);
                             Interlocked.Increment(ref _failedCount);
                             logger.LogWarning("[Dispatch] {Message}", ex.Message);
+                            MarkGivenUp(key);
                             ReleaseInFlightAndPersist(key);
                         }
                         catch (System.Exception ex) when (l.Worker.Capabilities.IsLocal

@@ -279,4 +279,37 @@ public class RequestStoreTests
         Assert.Equal("es", kept[0].Target);
         Assert.Null(kept[1].Target);
     }
+
+    // An approved request stayed Queued for good, so three of them used up a viewer's active cap forever.
+    [Fact]
+    public void Settle_ClosesFinishedRequests_AndFreesTheActiveCap()
+    {
+        var store = new SubtitleRequestStore();
+        var later = Now + SubtitleRequestStore.SettleGrace.Ticks;
+        var done = Create(store, "alice", "done", auto: true).Request!;
+        var failed = Create(store, "alice", "failed", auto: true).Request!;
+        var running = Create(store, "alice", "running", auto: true).Request!;
+        var bobs = Create(store, "bob", "done", auto: true).Request!;
+        var pending = Create(store, "carol", "done").Request!;
+        Assert.Equal(RequestCreateOutcome.ActiveCapExceeded, Create(store, "alice", "next").Outcome);
+
+        RequestState? Outcome(SubtitleRequest r) => r.ItemId switch
+        {
+            "done" => RequestState.Completed,
+            "failed" => RequestState.Failed,
+            _ => null
+        };
+
+        Assert.Equal(0, store.Settle(Outcome, later - 1));   // its items may not be in the queue yet
+        Assert.Equal(2, store.Settle(Outcome, later, "alice"));
+        Assert.Equal(RequestState.Completed, done.State);
+        Assert.Equal(RequestState.Failed, failed.State);
+        Assert.Equal(RequestState.Queued, running.State);
+        Assert.Equal(RequestState.Queued, bobs.State);
+        Assert.Equal(RequestCreateOutcome.Created, Create(store, "alice", "next").Outcome);
+
+        Assert.Equal(1, store.Settle(Outcome, later));
+        Assert.Equal(RequestState.Completed, bobs.State);
+        Assert.Equal(RequestState.Pending, pending.State);   // never approved, so never closed
+    }
 }

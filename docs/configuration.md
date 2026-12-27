@@ -335,7 +335,7 @@ Work is drained strongest tier first, and FIFO within a tier. Lower tiers never 
 | Background sweep priority | Background | Tier for the scheduled library sweep. The weakest tier. |
 | Requests per user per window | 5 | Requests one user may make per rolling window. `0` means unlimited. |
 | Rolling window (hours) | 24 | The rolling window the daily quota is measured over. |
-| Max active requests per user | 3 | Requests one user may have in flight at once. `0` means unlimited. |
+| Max active requests per user | 3 | Requests one user may have waiting or in the queue at once. A request stops counting when its subtitles are made, when it fails or when you decline it. `0` means unlimited. |
 | Max items per request | 200 | Ceiling on the fan-out when a user requests a season or a series. The settings page enforces a minimum of 1 and rewrites anything lower back to 200. |
 | Global active request cap | 500 | Ceiling on pending and queued requests across all users. `0` means unlimited. |
 

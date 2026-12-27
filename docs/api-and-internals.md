@@ -45,7 +45,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `Requests` | Every user request, newest first: item name, type, language, requester, tier, state, timestamps. Never a filesystem path. |
+| GET | `Requests` | Every user request, newest first: item name, type, language, requester, tier, state, timestamps. The state is Pending, Queued, Completed, Declined or Failed. Never a filesystem path. |
 | POST | `Requests/{requestId}/Approve` | Moves the request from Pending to Queued and enqueues its items. 409 if it is not Pending, 404 if it does not exist. |
 | POST | `Requests/{requestId}/Decline` | Moves the request from Pending to Declined. Same 409 and 404 behaviour. |
 

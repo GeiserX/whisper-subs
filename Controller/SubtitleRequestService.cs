@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Threading;
 using WhisperSubs.Configuration;
 using WhisperSubs.Providers;
@@ -61,6 +62,38 @@ namespace WhisperSubs.Controller
             logger.LogInformation("[Request] Enqueued {Queued} of {Total} item(s) for {ItemId} [{Tier}]",
                 queued, leaves.Count, itemId, tier);
             return queued;
+        }
+
+        /// <summary>
+        /// Closes approved requests the queue has finished with. Called before requests are read or a new one
+        /// is counted against the limits, so it also closes those an older version left open.
+        /// </summary>
+        /// <param name="userId">Only this user's requests; null for everyone's.</param>
+        public static void SettleFinished(
+            PluginConfiguration config,
+            ILibraryManager libraryManager,
+            ILoggerFactory loggerFactory,
+            ILogger logger,
+            string? userId = null)
+        {
+            var queue = SubtitleQueueService.Instance;
+            if (queue.RestoreQueueOnce(libraryManager, logger, config.JobMaxRetries) > 0)
+            {
+                var manager = new SubtitleManager(libraryManager, loggerFactory.CreateLogger<SubtitleManager>());
+                queue.EnsureDispatching(manager, config, loggerFactory, logger, CancellationToken.None);
+            }
+
+            var settled = SubtitleRequestStore.Instance.Settle(request =>
+            {
+                var item = Guid.TryParse(request.ItemId, out var guid) ? libraryManager.GetItemById(guid) : null;
+                if (item == null) return RequestState.Failed;
+
+                // The same titles and language as EnqueueRequest.
+                var leaves = MediaItemResolver.ResolveLeafItems(item, request.Target == null && config.EnableLyricsGeneration, libraryManager);
+                var language = request.Target == null ? request.Language : "auto";
+                return queue.OutcomeOf(leaves.Select(l => SubtitleQueueService.IdentityKey(l.Id, language, request.Target)).ToList());
+            }, DateTime.UtcNow.Ticks, userId);
+            if (settled > 0) logger.LogInformation("[Request] Closed {Count} finished request(s)", settled);
         }
     }
 }

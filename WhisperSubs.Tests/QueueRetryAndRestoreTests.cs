@@ -360,4 +360,32 @@ public class QueueRetryAndRestoreTests
         Assert.Equal(PriorityTier.High, wi!.Tier);   // tier-less → High
         Assert.Equal(1, wi.RetryCount);              // in-flight → +1
     }
+
+    // ── OutcomeOf: how the work behind an approved request ended ──
+
+    [Fact]
+    public void OutcomeOf_IsOpenWhileAnyJobIsQueuedOrRunning_ThenTellsDoneFromGivenUp()
+    {
+        var q = new SubtitleQueueService();
+        var film = NewItem();
+        var key = SubtitleQueueService.IdentityKey(film.Id, "auto");
+        var other = SubtitleQueueService.IdentityKey(Guid.NewGuid(), "auto");
+
+        q.Enqueue(film, "auto");
+        Assert.Null(q.OutcomeOf(new[] { other, key }));
+        Assert.True(q.TryDequeuePriority(out var job));
+        Assert.Null(q.OutcomeOf(new[] { other, key }));
+
+        Assert.True(q.RetryOrRelease(job!, maxRetries: 1));
+        Assert.Null(q.OutcomeOf(new[] { key }));
+        Assert.True(q.TryDequeuePriority(out job));
+        Assert.False(q.RetryOrRelease(job!, maxRetries: 1));
+        Assert.Equal(RequestState.Failed, q.OutcomeOf(new[] { other, key }));
+
+        q.Enqueue(film, "auto");   // asked for again, and it works this time
+        Assert.True(q.TryDequeuePriority(out _));
+        q.Release(key);
+        Assert.Equal(RequestState.Completed, q.OutcomeOf(new[] { other, key }));
+        Assert.Equal(RequestState.Failed, q.OutcomeOf(Array.Empty<string>()));
+    }
 }
