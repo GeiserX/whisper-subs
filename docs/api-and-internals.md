@@ -45,7 +45,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `Requests` | Every user request, newest first: item name, type, language, requester, tier, state, timestamps. Never a filesystem path. |
+| GET | `Requests` | Every user request, newest first: item name, type, language, requester, tier, state, timestamps. The state is Pending, Queued, Completed, Declined or Failed. Never a filesystem path. |
 | POST | `Requests/{requestId}/Approve` | Moves the request from Pending to Queued and enqueues its items. 409 if it is not Pending, 404 if it does not exist. |
 | POST | `Requests/{requestId}/Decline` | Moves the request from Pending to Declined. Same 409 and 404 behaviour. |
 
@@ -120,7 +120,7 @@ One further gate applies only to `Items/{itemId}/Request`: the item must be visi
 | GET | `TranslationTargets` | The languages a title can be translated into, as `[{ code, name }]`: English first, then the 24 Canary languages. The item page's **Translate into…** list reads it. |
 | POST | `Items/{itemId}/Request` | 202 when the request is created, 200 when it duplicates an active one. 429 over the daily quota or the per-user active cap, 503 when the global queue cap is full, 400 for an unsupported item type or language. Query: `language`, plus `target` for a translation request. With a target, `language` must be `auto` or absent and the target must be `en` or a Canary code. 409 means no engine can make the target, and it comes back before any quota is spent. Its message is a fixed sentence; the reason goes to the server log. |
 | GET | `Requests/Mine` | That user's own requests only. Never anyone else's, never a file path. |
-| GET | `Items/{itemId}/RequestStatus` | That user's active request state for one item, which is what the item-page badge reads. |
+| GET | `Items/{itemId}/RequestStatus` | That user's active request state for one item, or for the season, show or album it belongs to, which is what the item-page badge reads. |
 
 The tier of a user request is assigned on the server from the requester's role. It is never read from the request body.
 

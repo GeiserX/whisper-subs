@@ -126,12 +126,29 @@ namespace WhisperSubs.Controller
         // is never null in production.
         private readonly ConcurrentDictionary<string, SubtitleWorkItem?> _inFlight = new();
 
+        /// <summary>
+        /// Told when a job leaves the queue for good, with its identity and whether it failed. This is how an
+        /// approved user request learns that its work is over. Called under <see cref="_dispatchGate"/> and before
+        /// the job is removed from queue.json: if Jellyfin stops in between, the job is still there and is handled
+        /// at the next start, and no request can start to wait for a job that has just ended.
+        /// </summary>
+        internal System.Action<string, bool> JobEnded { get; set; } = SubtitleRequestStore.Instance.JobEnded;
+
+        // What queue.json held when this process started, read before the first write to it and kept in every
+        // write until RestoreQueue has put it in the lanes. Without it, a job queued right after a restart
+        // replaced the saved queue. An entry leaves it as soon as the same job is live. Guarded by _dispatchGate.
+        private (List<QueueEntry> Pending, List<QueueEntry> InFlight)? _saved;
+        private bool _savedRestored;
+
         // Serialises the queue↔in-flight transition so the invariant "an identity is queued XOR in-flight"
         // holds atomically: the dispatcher's dequeue+reserve and Enqueue's in-flight-check+lane-add run
         // under this one lock. Without it (the two touch _lanes and _inFlight under different locks) a
         // concurrent enqueue in the dequeue→reserve window could re-add an identity that is about to run,
         // letting the pool dispatch the SAME (item,language) twice — two workers writing one .srt (v4.0).
         private readonly object _dispatchGate = new();
+
+        /// <summary>Hold this to check a request and queue its job as one step.</summary>
+        internal object Gate => _dispatchGate;
 
         // Added to the launch-probe wait before a paused drain retries, so the retry lands just PAST the
         // probe window. Landing exactly on it would race the cache and be served the stale verdict. (#185.)
@@ -497,8 +514,41 @@ namespace WhisperSubs.Controller
             return t == null ? key : key + "|>" + t;
         }
 
+        /// <summary>The item in an <see cref="IdentityKey(System.Guid, string, string)"/>; null when it is not one.</summary>
+        internal static System.Guid? ItemIdOf(string key)
+            => System.Guid.TryParseExact(key.Split('|')[0], "N", out var id) ? id : null;
+
         /// <summary>The identity of a work item: its item, language and, for a translate job, its target.</summary>
         internal static string IdentityKey(SubtitleWorkItem wi) => IdentityKey(wi.Item.Id, wi.Language, wi.Target);
+
+        /// <summary>
+        /// A job queued before the saved queue is restored takes over the saved copy of itself: its force flag, its
+        /// tier when stronger, and its retry count. The copy is dropped at the next write. Pure.
+        /// </summary>
+        internal static SubtitleWorkItem WithSavedState(
+            SubtitleWorkItem job, (List<QueueEntry> Pending, List<QueueEntry> InFlight)? saved)
+        {
+            if (saved is not { } s) return job;
+            var key = IdentityKey(job);
+            foreach (var (e, wasInFlight) in s.Pending.Select(e => (e, false)).Concat(s.InFlight.Select(e => (e, true))))
+            {
+                if (IdentityKey(e) != key) continue;
+                job = MergeWork(job, new SubtitleWorkItem
+                {
+                    Item = job.Item,
+                    Language = job.Language,
+                    Force = e.Force,
+                    Tier = PriorityScheduling.NormalizeRestoredTier(e.Tier),
+                    RetryCount = RestoredRetryCount(wasInFlight, e.RetryCount),
+                    Target = job.Target
+                });
+            }
+            return job;
+        }
+
+        /// <summary>The identity of a queue.json entry, equal to that of the work item it was written from.</summary>
+        internal static string IdentityKey(QueueEntry e)
+            => IdentityKey(System.Guid.TryParse(e.ItemId, out var id) ? id : default, e.Language, e.Target);
 
         /// <summary>A translate job's target, trimmed and lower-case; null for a normal generate job.</summary>
         internal static string? NormalizeJobTarget(string? target)
@@ -575,9 +625,10 @@ namespace WhisperSubs.Controller
         internal bool RetryOrRelease(SubtitleWorkItem wi, int maxRetries)
         {
             var key = IdentityKey(wi);
+            var requeue = ShouldRetry(wi.RetryCount, maxRetries);
             lock (_dispatchGate)
             {
-                var requeue = ShouldRetry(wi.RetryCount, maxRetries);
+                if (!requeue) JobEnded(key, true);
                 Release(key);
                 if (requeue)
                 {
@@ -593,8 +644,9 @@ namespace WhisperSubs.Controller
                     }, MergeWork);
                 }
                 PersistQueue();
-                return requeue;
             }
+
+            return requeue;
         }
 
         /// <summary>
@@ -663,10 +715,11 @@ namespace WhisperSubs.Controller
         /// uses this — it moves the item back to the lanes (see <see cref="RetryOrRelease"/>).
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Release + PersistQueue (requires Plugin.Instance) — persistence orchestration")]
-        private void ReleaseInFlightAndPersist(string key)
+        internal void ReleaseInFlightAndPersist(string key, bool failed)
         {
             lock (_dispatchGate)
             {
+                JobEnded(key, failed);
                 Release(key);
                 PersistQueue();
             }
@@ -704,7 +757,8 @@ namespace WhisperSubs.Controller
                 // If the same unit is mid-transcription, don't queue a duplicate — the running pass covers it.
                 if (_inFlight.ContainsKey(key)) return false;
 
-                var outcome = _lanes.Enqueue(key, (int)tier, new SubtitleWorkItem
+                TryReadSavedLocked();
+                var job = WithSavedState(new SubtitleWorkItem
                 {
                     Item = item,
                     Language = language,
@@ -712,7 +766,8 @@ namespace WhisperSubs.Controller
                     Force = force,
                     Tier = tier,
                     Target = jobTarget
-                }, MergeWork);
+                }, _savedRestored ? null : _saved);
+                var outcome = _lanes.Enqueue(key, (int)job.Tier, job, MergeWork);
 
                 // Always persist: even a Duplicate outcome can have OR-merged Force or promoted the tier onto
                 // the existing entry via MergeWork, so queue.json must be rewritten to survive a restart —
@@ -816,25 +871,37 @@ namespace WhisperSubs.Controller
         /// wedges ALL subtitle generation on every restart. <paramref name="maxRetries"/> is the same cap the
         /// dispatcher uses (config.JobMaxRetries).
         /// </summary>
+        /// <returns>False when the saved queue could not be read or restored; the next call tries again.</returns>
         [ExcludeFromCodeCoverage(Justification = "Requires Plugin.Instance + ILibraryManager; the restore decision is the unit-tested RestoreFromEntries")]
-        public int RestoreQueue(ILibraryManager libraryManager, ILogger logger, int maxRetries)
+        public bool RestoreQueue(ILibraryManager libraryManager, ILogger logger, int maxRetries)
         {
             var path = QueueFilePath;
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return 0;
+            if (string.IsNullOrEmpty(path)) return true;
 
             try
             {
-                var json = File.ReadAllText(path);
+                // Once per start: from then on the file only mirrors what this process already holds.
+                List<QueueEntry> pending, inFlight;
+                lock (_dispatchGate)
+                {
+                    if (_savedRestored) return true;
+                    var saved = ReadSavedLocked(path);
+                    (pending, inFlight) = (saved.Pending.ToList(), saved.InFlight.ToList());
+                }
 
-                // Parse either shape: v2 = { Version, Pending[], InFlight[] }; legacy v1 = a bare
-                // QueueEntry[] (all pending). An interrupted in-flight lease is redone — but BOUNDED (see
-                // RestoreFromEntries): it consumed one attempt, so it comes back at RetryCount+1 and is
-                // dropped once out of budget, killing the hard-kill boot-loop.
-                var (pending, inFlight) = ParseQueueFile(json);
-                if (pending.Count + inFlight.Count == 0) return 0;
-
+                // An interrupted in-flight lease is redone — but BOUNDED (see RestoreFromEntries): it consumed
+                // one attempt, so it comes back at RetryCount+1 and is dropped once out of budget, killing the
+                // hard-kill boot-loop.
                 var (restored, givenUp) = RestoreFromEntries(
                     pending, inFlight, maxRetries, guid => libraryManager.GetItemById(guid));
+
+                lock (_dispatchGate)
+                {
+                    _savedRestored = true;
+                    _saved = null;
+                    PersistQueue();   // so a lease given up on is not read again at the next start
+                }
+                if (pending.Count + inFlight.Count == 0) return true;
 
                 foreach (var (name, retryCount) in givenUp)
                 {
@@ -846,13 +913,52 @@ namespace WhisperSubs.Controller
                 logger.LogInformation(
                     "[Queue] Restored {Count} of {Total} saved items ({Pending} pending + {InFlight} interrupted in-flight; {Dropped} in-flight given up at the {Max}-retry cap)",
                     restored, pending.Count + inFlight.Count, pending.Count, inFlight.Count, givenUp.Count, maxRetries);
-                return restored;
+                return true;
             }
             catch (System.Exception ex)
             {
                 logger.LogWarning(ex, "[Queue] Failed to restore queue from {Path}", path);
-                return 0;
+                return false;
             }
+        }
+
+        /// <summary>
+        /// The queue the previous process saved, read from disk once. Either shape: v2 =
+        /// <c>{ Version, Pending[], InFlight[] }</c>; legacy v1 = a bare array, all pending. A file that is not
+        /// a queue counts as empty; one that cannot be read throws, and is read again next time.
+        /// </summary>
+        [ExcludeFromCodeCoverage(Justification = "Reads queue.json from disk; the parse is the unit-tested ParseQueueFile")]
+        private (List<QueueEntry> Pending, List<QueueEntry> InFlight) ReadSavedLocked(string path)
+        {
+            if (_saved is { } known) return known;
+            var saved = (new List<QueueEntry>(), new List<QueueEntry>());
+            if (File.Exists(path))
+            {
+                var json = File.ReadAllText(path);
+                try
+                {
+                    saved = ParseQueueFile(json);
+                }
+                catch (JsonException)
+                {
+                    // Nothing to save from a damaged file.
+                }
+            }
+            _saved = saved;
+            return saved;
+        }
+
+        [ExcludeFromCodeCoverage(Justification = "Requires Plugin.Instance for file path")]
+        private void TryReadSavedLocked()
+        {
+            if (_savedRestored || _saved != null) return;
+            try
+            {
+                var path = QueueFilePath;
+                if (!string.IsNullOrEmpty(path)) ReadSavedLocked(path);
+            }
+            catch (IOException) { /* read again at the next write */ }
+            catch (System.UnauthorizedAccessException) { /* the same */ }
         }
 
         /// <summary>
@@ -887,26 +993,34 @@ namespace WhisperSubs.Controller
                 var item = resolveItem(guid);
                 if (item == null) continue;
 
+                // queue.json is read from disk and the target ends up in a file name, so it is re-checked
+                // against the catalog; an entry naming anything else is dropped.
+                var target = NormalizeJobTarget(entry.Target);
+                if (target != null && !WorkerTargets.IsValidTarget(target)) continue;
+                var key = IdentityKey(item.Id, entry.Language, target);
+
+                // Already running in this process, which decides how it ends.
+                if (_inFlight.ContainsKey(key)) continue;
+
                 // An in-flight lease already at/over the cap is given up on — NOT re-enqueued — so a job that
                 // is SIGKILL'd mid-transcription every restart (OOM) can't boot-loop the whole queue. Pending
                 // leases never started, so ShouldRestore always keeps them (unincremented).
                 if (!ShouldRestore(wasInFlight, entry.RetryCount, maxRetries))
                 {
-                    givenUp.Add((item.Name, entry.RetryCount));
+                    lock (_dispatchGate)
+                    {
+                        if (_inFlight.ContainsKey(key) || _lanes.ContainsKey(key)) continue;
+                        givenUp.Add((item.Name, entry.RetryCount));
+                        JobEnded(key, true);
+                    }
                     continue;
                 }
 
-                // queue.json is read from disk and the target ends up in a file name, so it is re-checked
-                // against the catalog; an entry naming anything else is dropped.
-                var target = NormalizeJobTarget(entry.Target);
-                if (target != null && !WorkerTargets.IsValidTarget(target)) continue;
-
                 var tier = PriorityScheduling.NormalizeRestoredTier(entry.Tier);
-                var key = IdentityKey(item.Id, entry.Language, target);
 
                 // De-dup the restored set (same (item,language) more than once collapses to one lane entry),
                 // keeping the strongest tier / OR'd force / larger retry count via MergeWork.
-                var outcome = _lanes.Enqueue(key, (int)tier, new SubtitleWorkItem
+                var lease = new SubtitleWorkItem
                 {
                     Item = item,
                     Language = entry.Language,
@@ -915,9 +1029,12 @@ namespace WhisperSubs.Controller
                     Tier = tier,
                     RetryCount = RestoredRetryCount(wasInFlight, entry.RetryCount),
                     Target = target
-                }, MergeWork);
-
-                if (outcome == LaneEnqueueOutcome.Added) restored++;
+                };
+                lock (_dispatchGate)
+                {
+                    if (_inFlight.ContainsKey(key)) continue;
+                    if (_lanes.Enqueue(key, (int)tier, lease, MergeWork) == LaneEnqueueOutcome.Added) restored++;
+                }
             }
 
             return (restored, givenUp);
@@ -981,6 +1098,16 @@ namespace WhisperSubs.Controller
                     .Where(w => w != null)
                     .Select(w => ToEntry(w!, (int)w!.Tier))
                     .ToList();
+
+                if (!_savedRestored)
+                {
+                    var saved = ReadSavedLocked(path);
+                    var live = pending.Concat(inFlight).Select(IdentityKey).ToHashSet();
+                    saved.Pending.RemoveAll(e => live.Contains(IdentityKey(e)));
+                    saved.InFlight.RemoveAll(e => live.Contains(IdentityKey(e)));
+                    pending.AddRange(saved.Pending);
+                    inFlight.AddRange(saved.InFlight);
+                }
 
                 var json = SerializeQueueFile(pending, inFlight);
                 lock (_fileLock)
@@ -1151,7 +1278,7 @@ namespace WhisperSubs.Controller
                 // Deterministic fail-fast (broken config), NOT a transient kill — do not retry, just
                 // drop it. Release AND persist so the interrupted-in-flight snapshot on disk no longer
                 // lists it (otherwise it would restore as pending and re-fail every startup).
-                ReleaseInFlightAndPersist(IdentityKey(unservable));
+                ReleaseInFlightAndPersist(IdentityKey(unservable), failed: true);
                 logger.LogError("[Dispatch] No capable worker for {ItemName} — skipping", unservable.Item.Name);
             }
 
@@ -1304,7 +1431,8 @@ namespace WhisperSubs.Controller
                             wi.Completion?.TrySetResult(true);
                             // Completed — release the in-flight lease and persist so a crash can't restore
                             // a finished item as pending. (whisper-subs-1t0.)
-                            ReleaseInFlightAndPersist(key);
+                            // Generation skips a title whose file is gone, which made nothing.
+                            ReleaseInFlightAndPersist(key, failed: manager.ResolveMediaPath(wi.Item) == null);
                         }
                         catch (System.OperationCanceledException)
                         {
@@ -1340,7 +1468,7 @@ namespace WhisperSubs.Controller
                             wi.Completion?.TrySetException(ex);
                             if (countProcessed) Interlocked.Increment(ref _processedCount);
                             logger.LogWarning("[Dispatch] {ItemName}: {Message}", wi.Item.Name, ex.Message);
-                            ReleaseInFlightAndPersist(key);
+                            ReleaseInFlightAndPersist(key, failed: true);
                         }
                         catch (TranslationNotPossibleException ex)
                         {
@@ -1352,7 +1480,7 @@ namespace WhisperSubs.Controller
                             if (countProcessed) Interlocked.Increment(ref _processedCount);
                             Interlocked.Increment(ref _failedCount);
                             logger.LogWarning("[Dispatch] {Message}", ex.Message);
-                            ReleaseInFlightAndPersist(key);
+                            ReleaseInFlightAndPersist(key, failed: true);
                         }
                         catch (System.Exception ex) when (l.Worker.Capabilities.IsLocal
                                                           && WhisperLaunchException.Find(ex) != null)

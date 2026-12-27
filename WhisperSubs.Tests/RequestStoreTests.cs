@@ -279,4 +279,104 @@ public class RequestStoreTests
         Assert.Equal("es", kept[0].Target);
         Assert.Null(kept[1].Target);
     }
+
+    // An approved request stayed Queued for good, so three of them used up a viewer's active cap forever.
+    [Fact]
+    public void ApprovedRequest_ClosesWithItsLastJob_AndFreesTheActiveCap()
+    {
+        var store = new SubtitleRequestStore();
+        var film = Create(store, "alice", "film", auto: true).Request!;
+        var show = Create(store, "alice", "show", auto: true).Request!;
+        var gone = Create(store, "alice", "gone", auto: true).Request!;
+        var bobs = Create(store, "bob", "film", auto: true).Request!;
+        Assert.Equal(RequestCreateOutcome.ActiveCapExceeded, Create(store, "alice", "next").Outcome);
+
+        store.TrackJobs(film.Id, new[] { "f|auto" }, Now);
+        store.TrackJobs(show.Id, new[] { "e1|auto", "e2|auto", "e3|auto" }, Now);
+        store.TrackJobs(gone.Id, Array.Empty<string>(), Now);
+        store.TrackJobs(bobs.Id, new[] { "f|auto" }, Now);
+        Assert.Equal(RequestState.Failed, gone.State);
+
+        store.JobEnded("e1|auto", failed: false);
+        store.JobEnded("e2|auto", failed: true);
+        store.JobEnded("unknown|auto", failed: true);
+        Assert.Equal(RequestState.Queued, show.State);
+        store.JobEnded("e3|auto", failed: false);
+        Assert.Equal(RequestState.Failed, show.State);   // one episode has no subtitle
+
+        store.JobEnded("f|auto", failed: false);
+        Assert.Equal(RequestState.Completed, film.State);
+        Assert.Equal(RequestState.Completed, bobs.State);   // one job served both
+        Assert.Equal(RequestCreateOutcome.Created, Create(store, "alice", "next").Outcome);
+    }
+
+    [Fact]
+    public void JobEnded_LeavesARequestAloneThatIsNotApproved()
+    {
+        var store = new SubtitleRequestStore();
+        var pending = Create(store, "alice", "film").Request!;
+        store.TrackJobs(pending.Id, new[] { "f|auto" }, Now);
+        store.JobEnded("f|auto", failed: false);
+        Assert.Equal(RequestState.Pending, pending.State);
+        Assert.Null(pending.Jobs);
+    }
+
+    // Requests an older version left Queued have no job list. They are listed until they are queued again.
+    [Fact]
+    public void Interrupted_ListsApprovedRequestsFromDisk_UntilTheyAreQueuedAgain()
+    {
+        const string json = """
+            [
+              { "Id": "old", "ItemId": "i1", "State": "Queued" },
+              { "Id": "closed", "ItemId": "i2", "State": "Queued", "Jobs": ["x|auto"] },
+              { "Id": "waiting", "ItemId": "i3", "State": "Pending" },
+              { "Id": "done", "ItemId": "i4", "State": "Completed" }
+            ]
+            """;
+        var store = new SubtitleRequestStore();
+        store.Load(System.Text.Json.JsonSerializer.Deserialize<List<SubtitleRequest?>>(json)!);
+        Create(store, "alice", "new", auto: true);
+        store.JobEnded("x|auto", failed: true);   // given up on while the queue was restored: not run again
+
+        Assert.Equal(new[] { "old" }, store.Interrupted().Select(r => r.Request.Id));
+        Assert.Equal(new[] { "old" }, store.Interrupted().Select(r => r.Request.Id));   // a failed attempt loses nothing
+        store.Resumed("old");
+        Assert.Empty(store.Interrupted());
+        Assert.Equal(RequestState.Failed, store.GetById("closed")!.State);
+    }
+
+    [Fact]
+    public void WaitsFor_IsFalseOnceTheJobEnded()
+    {
+        var store = new SubtitleRequestStore();
+        var r = Create(store, "alice", "show", auto: true).Request!;
+        store.TrackJobs(r.Id, new[] { "a|auto", "b|auto" }, 1);
+
+        Assert.True(store.WaitsFor(r.Id, "a|auto"));
+        store.JobEnded("a|auto", failed: false);
+        Assert.False(store.WaitsFor(r.Id, "a|auto"));
+        Assert.True(store.WaitsFor(r.Id, "b|auto"));
+    }
+
+    // A show request covers every episode while it waits for approval, then only the episodes it was approved with.
+    [Fact]
+    public void FindCovering_ANewEpisodeIsNotPartOfAnApprovedShow()
+    {
+        Guid show = Guid.NewGuid(), known = Guid.NewGuid(), added = Guid.NewGuid(), season = Guid.NewGuid();
+        var parents = new HashSet<Guid> { show };
+        var none = new HashSet<Guid>();
+        var store = new SubtitleRequestStore();
+        var r = Create(store, "alice", show.ToString("N"), auto: false).Request!;
+
+        Assert.NotNull(store.FindCovering("alice", added, parents, isTitle: true));
+        Assert.Null(store.FindCovering("bob", added, parents, isTitle: true));
+        Assert.Null(store.FindCovering("alice", added, none, isTitle: true));
+
+        Assert.True(store.TryTransition(r.Id, RequestState.Pending, RequestState.Queued, 1, out _));
+        store.TrackJobs(r.Id, new[] { SubtitleQueueService.IdentityKey(known, "auto") }, 1);
+        Assert.NotNull(store.FindCovering("alice", known, parents, isTitle: true));
+        Assert.Null(store.FindCovering("alice", added, parents, isTitle: true));
+        Assert.NotNull(store.FindCovering("alice", season, parents, isTitle: false));
+        Assert.NotNull(store.FindCovering("alice", show, none, isTitle: false));
+    }
 }
