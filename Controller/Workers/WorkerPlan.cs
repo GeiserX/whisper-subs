@@ -60,6 +60,23 @@ namespace WhisperSubs.Controller.Workers
                || !string.IsNullOrWhiteSpace(config.RemoteWhisperApiUrl)
                || (config.Workers?.Any(w => w.Enabled && !string.IsNullOrWhiteSpace(w.ApiUrl)) ?? false);
 
+        /// <summary>What an admin is told when nothing is set up that could make a subtitle.</summary>
+        public const string NothingTranscribes =
+            "Nothing is set up to make subtitles yet. On the WhisperSubs settings page, download whisper-cli and a language model, or connect an akou server or another worker.";
+
+        /// <summary>The same for a viewer, who cannot change the settings.</summary>
+        public const string ViewerNothingTranscribes = "Subtitles cannot be made on this server right now.";
+
+        /// <summary>
+        /// Whether a new job is certain to fail because there is no engine at all: none on this server, no
+        /// enabled worker row with a URL and no legacy remote URL. Anything less certain is let through, and
+        /// the job reports its own error. Pure.
+        /// </summary>
+        public static bool NothingCanTranscribe(WhisperSubs.Configuration.PluginConfiguration config, bool localHasEngine)
+            => !localHasEngine
+               && string.IsNullOrWhiteSpace(config.RemoteWhisperApiUrl)
+               && !(config.Workers?.Any(w => w.Enabled && !string.IsNullOrWhiteSpace(w.ApiUrl)) ?? false);
+
         /// <summary>
         /// <see cref="IncludesLocal"/> from config counts: <paramref name="usableExplicitRows"/> is the number
         /// of enabled explicit rows with a URL, which is what the registry builds remote workers from.

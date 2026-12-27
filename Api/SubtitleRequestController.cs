@@ -1,3 +1,5 @@
+using WhisperSubs.Providers;
+using WhisperSubs.Controller.Workers;
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -169,6 +171,13 @@ namespace WhisperSubs.Api
                 _logger.LogInformation("[Request] Refused a translation into {Target} for {Item}: {Reason}",
                     translateTarget, item.Name, engineReason);
                 return Conflict(new { error = TranslationRoute.ViewerEngineMissing });
+            }
+
+            if (translateTarget == null
+                && WorkerPlan.NothingCanTranscribe(config, SubtitleProviderFactory.ProbeLocalEngines(config).HasEngine))
+            {
+                _logger.LogInformation("[Request] Refused {Item}: {Reason}", item.Name, WorkerPlan.NothingTranscribes);
+                return Conflict(new { error = WorkerPlan.ViewerNothingTranscribes });
             }
 
             var now = DateTime.UtcNow.Ticks;

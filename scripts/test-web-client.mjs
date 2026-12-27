@@ -82,7 +82,11 @@ function loadPage() {
           return { enabled: true };
         }
         if (url.endsWith('TranslationTargets')) return [{ code: 'fr', name: 'French' }];
-        if (url.endsWith('GenerateAll')) return { queued: 1 };
+        if (url.endsWith('GenerateAll')) {
+          if (page.refusal) throw { status: 409, json: async () => ({ error: page.refusal }) };
+          return { queued: 1 };
+        }
+        if (url.endsWith('/Request')) return { state: 'Pending' };
         return null;
       },
     };
@@ -203,6 +207,27 @@ const tests = {
     assert.equal(page.toasts.at(-1), 'WhisperSubs: Queued 1 item(s) for subtitle generation');
   },
 };
+
+Object.assign(tests, {
+  async 'the reason the server gives for refusing stays on screen'() {
+    const page = await signedInPage('admin', true);
+    page.refusal = 'Nothing is set up';
+    await page.openItem();
+    page.button().listeners.click({ preventDefault() {} });
+    await page.tick();
+    assert.equal(page.toasts.at(-1).message, 'WhisperSubs: Nothing is set up');
+  },
+
+  async 'a request shows on the button at once and cannot be sent twice'() {
+    const page = await signedInPage('viewer', false);
+    await page.openItem();
+    page.button().listeners.click({ preventDefault() {} });
+    await page.tick();
+    await page.tick();
+    assert.equal(page.button().label.textContent, 'Requested');
+    assert.equal(page.button().disabled, true);
+  },
+});
 
 let failures = 0;
 for (const [name, run] of Object.entries(tests)) {

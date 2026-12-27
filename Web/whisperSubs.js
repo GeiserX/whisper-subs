@@ -92,6 +92,12 @@
         catch (e) { console.log('[WhisperSubs] ' + message); }
     }
 
+    // A dialog that stays until it is closed, for a reason that takes longer to read than a toast lasts.
+    function showProblem(message) {
+        try { Dashboard.alert({ title: 'WhisperSubs', message: message }); }
+        catch (e) { console.log('[WhisperSubs] ' + message); }
+    }
+
     function closeDialog(el) {
         var dialog = el.closest('dialog');
         if (dialog && dialog.close) {
@@ -134,8 +140,8 @@
     }
 
     // An admin sees the server's reason when the rejection carries a JSON body; otherwise the status.
-    function adminTranslateErrorText(xhr) {
-        var fallback = 'WhisperSubs: Could not queue the translation (HTTP ' + ((xhr && xhr.status) || '?') + ')';
+    function adminErrorText(xhr, what) {
+        var fallback = 'WhisperSubs: Could not queue the ' + what + ' (HTTP ' + ((xhr && xhr.status) || '?') + ')';
         if (!xhr || typeof xhr.json !== 'function') return Promise.resolve(fallback);
         return xhr.json().then(function (body) {
             return body && typeof body.error === 'string' && body.error ? 'WhisperSubs: ' + body.error : fallback;
@@ -151,7 +157,7 @@
                 setStatus('WhisperSubs: Queued ' + count + ' title(s) for ' + name +
                     '. Titles that already have it, or whose audio is already ' + name + ', are skipped.');
             }).catch(function (xhr) {
-                return adminTranslateErrorText(xhr).then(setStatus);
+                return adminErrorText(xhr, 'translation').then(setStatus);
             });
         }
         setStatus('WhisperSubs: Requesting translation...');
@@ -271,6 +277,7 @@
         var status = xhr && xhr.status;
         if (status === 429) return 'WhisperSubs: You have reached your request limit — try again later';
         if (status === 503) return 'WhisperSubs: The request queue is full — try again later';
+        if (status === 409) return 'WhisperSubs: Subtitles cannot be made on this server right now';
         return 'WhisperSubs: Could not submit request';
     }
 
@@ -280,15 +287,17 @@
             return generateSubtitles(itemId).then(function (response) {
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
                 var count = data && data.queued != null ? data.queued : (data && data.count) || 1;
-                showToast('WhisperSubs: Queued ' + count + ' item(s) for subtitle generation');
-            }).catch(function () {
-                showToast('WhisperSubs: Failed to queue generation');
+                showToast(count === 0 ? 'WhisperSubs: Already in the queue'
+                    : 'WhisperSubs: Queued ' + count + ' item(s) for subtitle generation');
+            }).catch(function (xhr) {
+                return adminErrorText(xhr, 'subtitles').then(showProblem);
             });
         }
         showToast('WhisperSubs: Requesting...');
         return requestSubtitles(itemId).then(function (response) {
             var data = typeof response === 'string' ? JSON.parse(response) : response;
             showToast(userRequestResultText(data));
+            return data && data.state;
         }).catch(function (xhr) {
             showToast(userRequestErrorText(xhr));
         });
@@ -448,11 +457,22 @@
                 // Label via textContent (never innerHTML) so the injected payload stays static/safe.
                 btn.querySelector('.detailButton-icon-text').textContent = label;
 
+                // A viewer's button shows the state of their request, from the moment they make it.
+                function showRequestState(state) {
+                    btn.querySelector('.detailButton-icon-text').textContent = (state === 'Pending') ? 'Requested' : 'Queued';
+                    btn.title = (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
+                    btn.disabled = true;
+                }
+
                 btn.addEventListener('click', function (e) {
                     e.preventDefault();
                     if (btn.disabled) return;
                     btn.disabled = true;
-                    runAction(info.mode, itemId).then(function () {
+                    runAction(info.mode, itemId).then(function (state) {
+                        if (info.mode === 'user' && state) {
+                            showRequestState(state);
+                            return;
+                        }
                         setTimeout(function () { btn.disabled = false; }, 3000); // debounce double-clicks
                     });
                 });
@@ -463,11 +483,7 @@
                 // For a user, reflect any existing active request on the button (persistent feedback).
                 if (info.mode === 'user') {
                     getItemRequestStatus(itemId).then(function (st) {
-                        if (st && st.state) {
-                            btn.querySelector('.detailButton-icon-text').textContent = (st.state === 'Pending') ? 'Requested' : 'Queued';
-                            btn.title = (st.state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
-                            btn.disabled = true;
-                        }
+                        if (st && st.state) showRequestState(st.state);
                     });
                 }
             });
