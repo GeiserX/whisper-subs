@@ -41,7 +41,8 @@ namespace WhisperSubs.Setup
         /// the plugin downloaded: nothing is known about a binary the admin pointed at.
         /// </summary>
         internal static string InstalledName(BinaryVariant[] variants, string? variant, string? binaryPath, string? downloadedPath)
-            => !string.IsNullOrEmpty(variant) && IsDownloaded(binaryPath, downloadedPath) ? DisplayName(variants, variant) : "";
+            => !string.IsNullOrEmpty(variant) && IsDownloaded(binaryPath, downloadedPath)
+                ? variants.FirstOrDefault(v => v.Id == variant)?.DisplayName ?? "" : "";
 
         /// <summary>Whether the binary in use is the file the plugin downloaded.</summary>
         internal static bool IsDownloaded(string? binaryPath, string? downloadedPath)

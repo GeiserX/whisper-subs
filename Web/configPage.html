@@ -2204,7 +2204,7 @@
                         binIcon.style.color = '#52B54B';
                         var name = status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
                         binText.textContent = name + (status.InstalledVariantName
-                            ? ' ' + status.InstalledVersion + ' (' + status.InstalledVariantName + ')' : '');
+                            ? (status.InstalledVersion ? ' ' + status.InstalledVersion : '') + ' (' + status.InstalledVariantName + ')' : '');
                     } else {
                         binIcon.innerHTML = '&#9744;';
                         binIcon.style.color = '#CC7B19';
@@ -2354,7 +2354,7 @@
                         icon.style.color = '#52B54B';
                         var name = status.BinaryPath ? status.BinaryPath.split(/[\\/]/).pop() : 'Installed';
                         text.textContent = name + (status.InstalledVariantName
-                            ? ' ' + status.InstalledVersion + ' (' + status.InstalledVariantName + ')' : '');
+                            ? (status.InstalledVersion ? ' ' + status.InstalledVersion : '') + ' (' + status.InstalledVariantName + ')' : '');
                     } else {
                         icon.innerHTML = '&#9744;';
                         icon.style.color = '#CC7B19';

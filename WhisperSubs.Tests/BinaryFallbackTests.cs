@@ -87,6 +87,7 @@ public class BinaryFallbackTests
     [InlineData("noavx", "/data/whisper/../whisper/whisper-cli", "CPU (Compatibility)")]
     [InlineData("noavx", "/usr/local/bin/whisper-cli", "")]   // a manual path
     [InlineData("noavx", null, "")]                           // found in PATH, or not at all
+    [InlineData("retired", "/data/whisper/whisper-cli", "")]  // a build this release no longer has
     [InlineData("", "/data/whisper/whisper-cli", "")]         // downloaded before the variant was recorded
     public void InstalledName_OnlyForTheFileThePluginDownloaded(string variant, string? path, string expected)
     {

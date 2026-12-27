@@ -780,67 +780,71 @@ namespace WhisperSubs.Setup
             var totalBytes = response.Content.Headers.ContentLength ?? -1;
             var tempPath = BinaryPath + ".downloading";
 
-            await using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920))
+            try
             {
-                var buffer = new byte[81920];
-                long downloaded = 0;
-                int bytesRead;
-
-                while ((bytesRead = await stream.ReadAsync(buffer, cancellationToken)) > 0)
+                await using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920))
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
-                    downloaded += bytesRead;
+                    var buffer = new byte[81920];
+                    long downloaded = 0;
+                    int bytesRead;
 
-                    if (totalBytes > 0)
+                    while ((bytesRead = await stream.ReadAsync(buffer, cancellationToken)) > 0)
                     {
-                        var pct = (double)downloaded / totalBytes * 100;
-                        var dlMB = downloaded / (1024.0 * 1024.0);
-                        var totMB = totalBytes / (1024.0 * 1024.0);
-                        lock (_lock)
+                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                        downloaded += bytesRead;
+
+                        if (totalBytes > 0)
                         {
-                            _progress = pct;
-                            _progressMessage = $"Downloading whisper-cli ({variant}): {dlMB:F1} / {totMB:F1} MB ({pct:F1}%)";
+                            var pct = (double)downloaded / totalBytes * 100;
+                            var dlMB = downloaded / (1024.0 * 1024.0);
+                            var totMB = totalBytes / (1024.0 * 1024.0);
+                            lock (_lock)
+                            {
+                                _progress = pct;
+                                _progressMessage = $"Downloading whisper-cli ({variant}): {dlMB:F1} / {totMB:F1} MB ({pct:F1}%)";
+                            }
                         }
+                    }
+
+                    await fileStream.FlushAsync(cancellationToken);
+
+                    // Reject truncated downloads
+                    if (totalBytes > 0 && downloaded != totalBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"Download incomplete: received {downloaded} of {totalBytes} bytes.");
                     }
                 }
 
-                await fileStream.FlushAsync(cancellationToken);
-
-                // Reject truncated downloads
-                if (totalBytes > 0 && downloaded != totalBytes)
+                // Make executable on Unix
+                if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    throw new InvalidOperationException(
-                        $"Download incomplete: received {downloaded} of {totalBytes} bytes.");
+                    using var chmod = System.Diagnostics.Process.Start("chmod", new[] { "+x", tempPath });
+                    chmod?.WaitForExit(5000);
                 }
-            }
 
-            // Make executable on Unix
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                // Compute and log SHA256 for audit
+                var sha256 = ComputeSha256(tempPath);
+                _logger.LogInformation("Binary {Variant} SHA256: {Hash}", variant, sha256);
+
+                // Validate the binary can actually run (catches missing shared libraries) before it replaces
+                // the installed one, so a download that fails leaves a working binary in place.
+                var problem = ValidateBinary(tempPath, variant);
+                if (problem != null) return problem;
+
+                File.Move(tempPath, BinaryPath, overwrite: true);
+
+                // The cached launch verdict belongs to the file that was just replaced. Drop it so the next
+                // status poll re-probes THIS binary instead of reporting the old one's failure. (Issue #185.)
+                LocalBinaryHealth.Instance.Invalidate();
+                return null;
+            }
+            finally
             {
-                using var chmod = System.Diagnostics.Process.Start("chmod", new[] { "+x", tempPath });
-                chmod?.WaitForExit(5000);
+                // Left behind by a broken download, a rejected build, or a file Windows keeps locked while it runs.
+                try { File.Delete(tempPath); } catch (Exception ex) { _logger.LogDebug(ex, "Could not delete {Path}", tempPath); }
             }
-
-            // Compute and log SHA256 for audit
-            var sha256 = ComputeSha256(tempPath);
-            _logger.LogInformation("Binary {Variant} SHA256: {Hash}", variant, sha256);
-
-            // Validate the binary can actually run (catches missing shared libraries) before it replaces
-            // the installed one, so a download that fails leaves a working binary in place.
-            var problem = ValidateBinary(tempPath, variant);
-            if (problem != null)
-            {
-                File.Delete(tempPath);
-                return problem;
-            }
-
-            File.Move(tempPath, BinaryPath, overwrite: true);
-
-            // The cached launch verdict belongs to the file that was just replaced. Drop it so the next
-            // status poll re-probes THIS binary instead of reporting the old one's failure. (Issue #185.)
-            LocalBinaryHealth.Instance.Invalidate();
-            return null;
         }
 
         /// <summary>
@@ -1014,8 +1018,8 @@ namespace WhisperSubs.Setup
                 // A missing CUDA userspace library is not an apt-install away inside the container: it is
                 // bind-mounted by the NVIDIA container runtime, so name that instead of the toolkit hint.
                 var fix = lib.StartsWith("libcuda", StringComparison.OrdinalIgnoreCase)
-                    ? "start the container with the NVIDIA runtime, or re-download the CPU variant on this page"
-                    : $"install the library in the container ({GetInstallHint(lib)}), or re-download the CPU variant on this page";
+                    ? "start the container with the NVIDIA runtime, or re-download the CPU variant on the WhisperSubs settings page"
+                    : $"install the library in the container ({GetInstallHint(lib)}), or re-download the CPU variant on the WhisperSubs settings page";
                 return $"The installed whisper-cli cannot start: missing {lib}. "
                      + $"Every local transcription will fail until this is fixed — {fix}.";
             }
@@ -1024,7 +1028,7 @@ namespace WhisperSubs.Setup
             {
                 return $"The installed whisper-cli crashes on launch (exit {exitCode}, illegal instruction). "
                      + "This CPU lacks an instruction set the build requires — re-download the "
-                     + "\"CPU (Compatibility)\" / noavx variant on this page.";
+                     + "\"CPU (Compatibility)\" / noavx variant on the WhisperSubs settings page.";
             }
 
             return null;
