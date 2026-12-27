@@ -5,7 +5,28 @@
   window.__geiserxOutboundTelemetry = true;
 
   var REPO = "whisper-subs";
+  var REF_PARAMS = {
+    ref_id: true,
+    referralcode: true,
+    via: true,
+  };
 
+  function hasRefParam(searchParams) {
+    var matched = false;
+    searchParams.forEach(function (_value, key) {
+      if (Object.prototype.hasOwnProperty.call(REF_PARAMS, key.toLowerCase())) {
+        matched = true;
+      }
+    });
+    return matched;
+  }
+
+  function hasPathPrefix(path, prefix) {
+    return path === prefix || path.indexOf(prefix + "/") === 0;
+  }
+
+  // `outbound-ref` intentionally tracks both referral and direct support clicks
+  // (distinguished by the `provider` property) for unified docs telemetry.
   function detectProvider(anchor) {
     var explicit = anchor.getAttribute("data-ref-provider");
     if (explicit) return explicit;
@@ -23,7 +44,7 @@
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
 
     var host = url.hostname.toLowerCase().replace(/^www\./, "");
-    var full = url.href.toLowerCase();
+    var path = url.pathname.toLowerCase();
 
     if (host === "cloud.vast.ai" || host.endsWith(".vast.ai") || host === "vast.ai") return "vast-ai";
     if (host === "partner.pcloud.com" || host.endsWith(".pcloud.com") || host === "pcloud.com") return "pcloud";
@@ -31,15 +52,11 @@
     if (host === "hostinger.com" || host.endsWith(".hostinger.com")) return "hostinger";
     if (host === "webdock.io" || host.endsWith(".webdock.io")) return "webdock";
     if (host === "railway.com" || host === "railway.app") return "railway";
-    if (host === "github.com" && url.pathname.toLowerCase().indexOf("/sponsors/") === 0) return "github-sponsors";
+    if (host === "github.com" && path.indexOf("/sponsors/") === 0) return "github-sponsors";
     if (host === "buymeacoffee.com") return "buy-me-a-coffee";
-    if (host === "geiserx.github.io" && url.pathname.toLowerCase().indexOf("/referrals") === 0) return "referrals-hub";
+    if (host === "geiserx.github.io" && hasPathPrefix(path, "/referrals")) return "referrals-hub";
 
-    if (
-      full.indexOf("ref_id=") !== -1 ||
-      full.indexOf("referralcode=") !== -1 ||
-      full.indexOf("via=") !== -1
-    ) {
+    if (hasRefParam(url.searchParams)) {
       return host;
     }
 

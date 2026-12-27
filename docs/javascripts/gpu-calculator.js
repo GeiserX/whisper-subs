@@ -64,10 +64,9 @@
     return "$" + amount.toFixed(2);
   }
 
-  function estimateGpuSpeed(model, rate) {
-    var clamped = Math.max(0.15, Math.min(0.6, rate));
-    var t = Math.min(1, (clamped - 0.15) / (0.45 - 0.15));
-    return model.gpuSpeed3060 + t * (model.gpuSpeed4090 - model.gpuSpeed3060);
+  function estimateGpuSpeed(model, tier) {
+    var clamped = Math.max(0, Math.min(1, tier));
+    return model.gpuSpeed3060 + clamped * (model.gpuSpeed4090 - model.gpuSpeed3060);
   }
 
   function buildCommand(modelKey) {
@@ -82,6 +81,7 @@
     }
     return (
       "docker run -d --name whisper-subs-worker --gpus all -p 9010:8080 \\\n" +
+      "  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics \\\n" +
       "  -e WHISPER_MODEL=" + m.workerModel + " \\\n" +
       "  -e API_KEY=\"REPLACE_WITH_SECRET\" \\\n" +
       "  -v whisper-models:/models \\\n" +
@@ -96,6 +96,8 @@
     var state = {
       hours: 200,
       model: "large-v3-turbo",
+      gpuId: "rtx4090",
+      tier: 1.0,
       rate: 0.45,
     };
 
@@ -123,9 +125,9 @@
       '      <label class="ws-calc__label" for="ws-calc-rate-num">Hourly GPU rate (USD/hr on Vast.ai)</label>',
       '      <div class="ws-calc__presets" role="group" aria-label="GPU rate presets">',
       GPU_PRESETS.map(function (p) {
-        var active = Math.abs(p.rate - state.rate) < 0.001 ? " ws-calc__preset--active" : "";
+        var active = p.id === state.gpuId ? " ws-calc__preset--active" : "";
         return (
-          '<button type="button" class="ws-calc__preset' + active + '" data-rate="' + p.rate.toFixed(2) + '">' +
+          '<button type="button" class="ws-calc__preset' + active + '" data-gpu-id="' + p.id + '" data-tier="' + p.tier + '" data-rate="' + p.rate.toFixed(2) + '">' +
           p.label + " &middot; $" + p.rate.toFixed(2) + "/hr" +
           "</button>"
         );
@@ -184,8 +186,7 @@
 
     function updatePresets() {
       presetBtns.forEach(function (btn) {
-        var r = parseFloat(btn.getAttribute("data-rate"));
-        if (Math.abs(r - state.rate) < 0.005) {
+        if (btn.getAttribute("data-gpu-id") === state.gpuId) {
           btn.classList.add("ws-calc__preset--active");
         } else {
           btn.classList.remove("ws-calc__preset--active");
@@ -196,7 +197,7 @@
     function render() {
       var m = MODELS[state.model] || MODELS["large-v3-turbo"];
       var cpuHours = state.hours / m.cpuSpeed;
-      var gpuSpeed = estimateGpuSpeed(m, state.rate);
+      var gpuSpeed = estimateGpuSpeed(m, state.tier);
       var gpuHours = state.hours / gpuSpeed;
       var billedHours = gpuHours * 1.1;
       var totalCost = billedHours * state.rate;
@@ -220,10 +221,26 @@
     hoursNum.addEventListener("input", function () {
       var v = parseFloat(hoursNum.value);
       if (Number.isFinite(v) && v > 0) {
-        state.hours = Math.min(20000, v);
+        if (v > 20000) {
+          v = 20000;
+          hoursNum.value = String(v);
+        }
+        state.hours = v;
         hoursRange.value = String(Math.min(2000, Math.max(10, state.hours)));
         render();
       }
+    });
+
+    hoursNum.addEventListener("change", function () {
+      var v = parseFloat(hoursNum.value);
+      if (!Number.isFinite(v) || v < 1) {
+        state.hours = Math.max(1, state.hours);
+      } else {
+        state.hours = Math.min(20000, v);
+      }
+      hoursNum.value = String(state.hours);
+      hoursRange.value = String(Math.min(2000, Math.max(10, state.hours)));
+      render();
     });
 
     modelSel.addEventListener("change", function () {
@@ -240,16 +257,36 @@
     rateNum.addEventListener("input", function () {
       var v = parseFloat(rateNum.value);
       if (Number.isFinite(v) && v > 0) {
-        state.rate = Math.min(5.0, v);
+        if (v > 5.0) {
+          v = 5.0;
+          rateNum.value = v.toFixed(2);
+        }
+        state.rate = v;
         rateRange.value = String(Math.min(0.6, Math.max(0.15, state.rate)));
         render();
       }
     });
 
+    rateNum.addEventListener("change", function () {
+      var v = parseFloat(rateNum.value);
+      if (!Number.isFinite(v) || v < 0.05) {
+        state.rate = Math.max(0.05, state.rate);
+      } else {
+        state.rate = Math.min(5.0, v);
+      }
+      rateNum.value = state.rate.toFixed(2);
+      rateRange.value = String(Math.min(0.6, Math.max(0.15, state.rate)));
+      render();
+    });
+
     presetBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
         var r = parseFloat(btn.getAttribute("data-rate"));
-        if (Number.isFinite(r)) {
+        var t = parseFloat(btn.getAttribute("data-tier"));
+        var gpuId = btn.getAttribute("data-gpu-id");
+        if (Number.isFinite(r) && Number.isFinite(t) && gpuId) {
+          state.gpuId = gpuId;
+          state.tier = t;
           state.rate = r;
           rateRange.value = r.toFixed(2);
           rateNum.value = r.toFixed(2);
@@ -260,14 +297,32 @@
 
     copyBtn.addEventListener("click", function () {
       var text = cmdEl.textContent || "";
-      function confirmCopied() {
-        copyBtn.textContent = "Copied";
+      function showStatus(label, ms) {
+        copyBtn.textContent = label;
         window.setTimeout(function () {
           copyBtn.textContent = "Copy command";
-        }, 1800);
+        }, ms);
+      }
+      function fallbackSelect() {
+        try {
+          var range = document.createRange();
+          range.selectNodeContents(cmdEl);
+          var selection = window.getSelection();
+          if (selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } catch (_err) {
+          // Selection API unavailable; command remains manually selectable in <pre>.
+        }
+        showStatus("Copy failed — text selected", 2500);
       }
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(confirmCopied, function () {});
+        navigator.clipboard.writeText(text).then(function () {
+          showStatus("Copied", 1800);
+        }, fallbackSelect);
+      } else {
+        fallbackSelect();
       }
     });
 

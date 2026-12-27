@@ -305,9 +305,15 @@
   cursor: pointer;
 }
 
-.ws-calc__copy-btn:hover {
+.ws-calc__copy-btn:hover,
+.ws-calc__copy-btn:focus-visible {
   background: var(--md-typeset-a-color);
   color: #1a1a1a;
+}
+
+[data-md-color-scheme="default"] .ws-calc__copy-btn:hover,
+[data-md-color-scheme="default"] .ws-calc__copy-btn:focus-visible {
+  color: #ffffff;
 }
 
 .ws-calc__pre {
