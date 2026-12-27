@@ -52,10 +52,15 @@ namespace WhisperSubs.Controller
             try
             {
                 var leaves = TitlesOf(request, config, libraryManager);
-                if (!Track(request, leaves)) return 0;
+                var queue = SubtitleQueueService.Instance;
+                int queued;
+                lock (queue.Gate)   // so a job already running cannot end between the two steps
+                {
+                    if (!Track(request, leaves)) return 0;
 
-                // Never forced: a user request keeps an existing subtitle or translation.
-                var queued = leaves.Count(leaf => SubtitleQueueService.Instance.Enqueue(leaf, LanguageOf(request), request.Tier, target: request.Target));
+                    // Never forced: a user request keeps an existing subtitle or translation.
+                    queued = leaves.Count(leaf => queue.Enqueue(leaf, LanguageOf(request), request.Tier, target: request.Target));
+                }
 
                 logger.LogInformation("[Request] Enqueued {Queued} of {Total} item(s) for {ItemId} [{Tier}]",
                     queued, leaves.Count, request.ItemId, request.Tier);
