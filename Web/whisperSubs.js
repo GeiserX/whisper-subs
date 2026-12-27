@@ -464,7 +464,7 @@
 
                 // A viewer's button shows the state of their request, from the moment they make it.
                 function showRequestState(state) {
-                    btn.querySelector('.detailButton-icon-text').textContent = (state === 'Pending') ? 'Requested' : 'Queued';
+                    btn.querySelector('.detailButton-icon-text').textContent = (state === 'Pending') ? 'Awaiting approval' : 'Queued';
                     btn.title = (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
                     btn.disabled = true;
                 }

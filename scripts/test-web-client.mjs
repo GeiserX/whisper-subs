@@ -236,7 +236,7 @@ Object.assign(tests, {
     await page.tick();
     await page.tick();
     assert.equal(page.toasts.at(-1), 'WhisperSubs: Requested 2 titles — pending admin approval');
-    assert.equal(page.button().label.textContent, 'Requested');
+    assert.equal(page.button().label.textContent, 'Awaiting approval');
     assert.equal(page.button().disabled, true);
   },
 });
