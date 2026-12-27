@@ -120,6 +120,9 @@ namespace WhisperSubs.Setup
             var binaryOk = configBinaryValid;
             var modelOk = configModelValid;
 
+            // Only the file this service installed can be named; a manual path is the admin's.
+            var downloadedPath = binaryOk ? FindInstalledBinary() : null;
+
             return new RoformerSetupStatus
             {
                 BinaryFound = binaryOk,
@@ -129,6 +132,10 @@ namespace WhisperSubs.Setup
                 Platform = GetPlatformIdentifier(),
                 SetupComplete = binaryOk && modelOk,
                 InstalledVariant = config.VocalSeparationBinaryVariant,
+                InstalledVariantName = BinaryFallback.InstalledName(
+                    RoformerCatalog.GetAvailableVariants(GetPlatformIdentifier()), config.VocalSeparationBinaryVariant, config.VocalSeparationBinaryPath, downloadedPath),
+                FallbackNote = BinaryFallback.IsDownloaded(config.VocalSeparationBinaryPath, downloadedPath)
+                    ? config.VocalSeparationBinaryFallbackNote : "",
                 InstalledModelQuant = configModelValid ? config.VocalSeparationModelQuant : "",
                 Gpu = WhisperSetupService.DetectGpu()
             };
@@ -288,14 +295,18 @@ namespace WhisperSubs.Setup
             try
             {
                 var currentVariant = variant;
-                string? originalError = null;
+                BinaryProblem? originalError = null;
 
                 while (true)
                 {
-                    string? validationError;
+                    // Built before the install, so it is saved together with the variant it explains.
+                    var fallbackNote = originalError == null
+                        ? ""
+                        : BinaryFallback.Note(RoformerCatalog.GetAvailableVariants(GetPlatformIdentifier()), variant, originalError, currentVariant);
+                    BinaryProblem? validationError;
                     try
                     {
-                        validationError = await DownloadAndValidateVariantAsync(currentVariant, cancellationToken);
+                        validationError = await DownloadAndValidateVariantAsync(currentVariant, fallbackNote, cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && originalError != null)
                     {
@@ -303,7 +314,7 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _error = originalError;
+                            _error = originalError.ToString();
                             _progressMessage = $"bs_roformer-cli could not be validated; the previous installation was preserved: {originalError} " +
                                 $"(fallback '{currentVariant}' also failed: {ex.Message})";
                         }
@@ -315,7 +326,7 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _progressMessage = "bs_roformer-cli downloaded successfully.";
+                            _progressMessage = fallbackNote.Length > 0 ? fallbackNote : "bs_roformer-cli downloaded successfully.";
                         }
                         _logger.LogInformation("bs_roformer-cli ({Variant}) downloaded and config updated", currentVariant);
                         return;
@@ -331,7 +342,7 @@ namespace WhisperSubs.Setup
                         {
                             _progress = 100;
                             _progressMessage = $"bs_roformer-cli could not be validated; the previous installation was preserved: {validationError}";
-                            _error = validationError;
+                            _error = validationError.ToString();
                         }
                         _logger.LogWarning("bs_roformer-cli failed validation and was not installed: {Error}", validationError);
                         return;
@@ -363,7 +374,7 @@ namespace WhisperSubs.Setup
         }
 
         [ExcludeFromCodeCoverage(Justification = "HTTP download + archive extraction + process validation")]
-        private async Task<string?> DownloadAndValidateVariantAsync(string variant, CancellationToken cancellationToken)
+        private async Task<BinaryProblem?> DownloadAndValidateVariantAsync(string variant, string fallbackNote, CancellationToken cancellationToken)
         {
             var platform = GetPlatformIdentifier();
             var assetName = RoformerCatalog.GetAssetName(platform, variant);
@@ -436,7 +447,7 @@ namespace WhisperSubs.Setup
                 if (stagedExePath == null)
                 {
                     var exeName = RoformerCatalog.ExecutableFileName(platform);
-                    return $"Extracted archive but could not find {exeName} inside it.";
+                    return new BinaryProblem($"Extracted archive but could not find {exeName} inside it.");
                 }
 
                 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -445,7 +456,7 @@ namespace WhisperSubs.Setup
                     if (chmod == null || !chmod.WaitForExit(5000) || chmod.ExitCode != 0)
                     {
                         try { chmod?.Kill(entireProcessTree: true); } catch { }
-                        return "Could not mark bs_roformer-cli as executable.";
+                        return new BinaryProblem("Could not mark bs_roformer-cli as executable.");
                     }
                 }
 
@@ -459,11 +470,13 @@ namespace WhisperSubs.Setup
                 var config = Plugin.Instance.Configuration;
                 var previousBinaryPath = config.VocalSeparationBinaryPath;
                 var previousBinaryVariant = config.VocalSeparationBinaryVariant;
+                var previousFallbackNote = config.VocalSeparationBinaryFallbackNote;
                 try
                 {
                     config.VocalSeparationBinaryPath = FindInstalledBinary()
                         ?? throw new InvalidOperationException("Installed bs_roformer-cli could not be located after promotion.");
                     config.VocalSeparationBinaryVariant = variant;
+                    config.VocalSeparationBinaryFallbackNote = fallbackNote;
                     Plugin.Instance.SaveConfiguration();
                     CompleteDirectoryPromotion(binaryBackupDirectory);
                 }
@@ -471,6 +484,7 @@ namespace WhisperSubs.Setup
                 {
                     config.VocalSeparationBinaryPath = previousBinaryPath;
                     config.VocalSeparationBinaryVariant = previousBinaryVariant;
+                    config.VocalSeparationBinaryFallbackNote = previousFallbackNote;
                     try
                     {
                         RollbackDirectoryPromotion(binaryBackupDirectory);
@@ -577,7 +591,7 @@ namespace WhisperSubs.Setup
         /// user-friendly error message on failure (e.g. missing shared libraries).
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Spawns binary process for validation")]
-        internal string? ValidateBinary(string binaryPath, string variant)
+        internal BinaryProblem? ValidateBinary(string binaryPath, string variant)
         {
             try
             {
@@ -602,7 +616,7 @@ namespace WhisperSubs.Setup
                 {
                     try { process.Kill(entireProcessTree: true); } catch { }
                     process.WaitForExit(5000);
-                    return "bs_roformer-cli did not respond to --help within 10 seconds.";
+                    return new BinaryProblem("bs_roformer-cli did not respond to --help within 10 seconds.");
                 }
 
                 var stderr = stderrTask.GetAwaiter().GetResult();
@@ -621,24 +635,24 @@ namespace WhisperSubs.Setup
                     var suggestion = isCpu
                         ? $"Install it in your container ({installHint})."
                         : $"Try the CPU variant, or install the library in your container ({installHint}).";
-                    return $"Missing {lib}. {suggestion}";
+                    return new BinaryProblem($"Missing {lib}.", suggestion, lib);
                 }
 
                 if (process.ExitCode == 132 || process.ExitCode == 134 || process.ExitCode == 135)
                 {
-                    return $"The binary crashed on launch (exit {process.ExitCode}). This CPU, GPU driver, or native library "
-                         + "likely doesn't support the selected build. Falling back to a more compatible build.";
+                    return new BinaryProblem($"The binary crashed on launch (exit {process.ExitCode}). This CPU, GPU driver, or native library "
+                         + "likely doesn't support the selected build.");
                 }
 
                 var detail = stderr.Trim();
                 if (detail.Length > 500) detail = detail[..500] + "…";
-                return $"bs_roformer-cli --help exited with code {process.ExitCode}"
-                     + (string.IsNullOrEmpty(detail) ? "." : $": {detail}");
+                return new BinaryProblem($"bs_roformer-cli --help exited with code {process.ExitCode}"
+                     + (string.IsNullOrEmpty(detail) ? "." : $": {detail}"));
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "bs_roformer-cli validation probe failed");
-                return $"Could not launch bs_roformer-cli for validation: {ex.Message}";
+                return new BinaryProblem($"Could not launch bs_roformer-cli for validation: {ex.Message}");
             }
         }
 
@@ -867,6 +881,10 @@ namespace WhisperSubs.Setup
         public string Platform { get; set; } = "";
         public bool SetupComplete { get; set; }
         public string InstalledVariant { get; set; } = "";
+        /// <summary>Display name of the installed build, empty when the binary in use is not the plugin's download.</summary>
+        public string InstalledVariantName { get; set; } = "";
+        /// <summary>Why another build than the chosen one is installed, empty when no fallback happened.</summary>
+        public string FallbackNote { get; set; } = "";
         public string InstalledModelQuant { get; set; } = "";
         public GpuInfo Gpu { get; set; } = new();
     }

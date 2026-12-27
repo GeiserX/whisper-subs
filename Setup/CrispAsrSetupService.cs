@@ -140,6 +140,9 @@ namespace WhisperSubs.Setup
             var qwen3Ok = !string.IsNullOrEmpty(config.Qwen3ModelPath) && File.Exists(config.Qwen3ModelPath);
             var alignerOk = !string.IsNullOrEmpty(config.Qwen3AlignerModelPath) && File.Exists(config.Qwen3AlignerModelPath);
 
+            // Only the file this service installed can be named; a manual path is the admin's.
+            var downloadedPath = binaryOk ? FindInstalledBinary() : null;
+
             return new CrispAsrSetupStatus
             {
                 BinaryFound = binaryOk,
@@ -149,6 +152,10 @@ namespace WhisperSubs.Setup
                 Platform = GetPlatformIdentifier(),
                 SetupComplete = binaryOk && modelOk,
                 InstalledVariant = config.CrispAsrBinaryVariant,
+                InstalledVariantName = BinaryFallback.InstalledName(
+                    CrispAsrCatalog.GetAvailableVariants(GetPlatformIdentifier()), config.CrispAsrBinaryVariant, config.CrispAsrBinaryPath, downloadedPath),
+                FallbackNote = BinaryFallback.IsDownloaded(config.CrispAsrBinaryPath, downloadedPath)
+                    ? config.CrispAsrBinaryFallbackNote : "",
                 InstalledVersion = config.CrispAsrBinaryVersion,
                 PinnedVersion = CrispAsrCatalog.Version,
                 InstalledModelQuant = modelOk ? InstalledModelKey(config.CanaryModelPath) : "",
@@ -221,7 +228,7 @@ namespace WhisperSubs.Setup
             GgufDownload download,
             Func<Configuration.PluginConfiguration, string> readModelPath,
             Action<Configuration.PluginConfiguration, string> writeModelPath,
-            Func<string, string, string, CancellationToken, Task<string?>>? probe,
+            Func<string, string, string, CancellationToken, Task<BinaryProblem?>>? probe,
             CancellationToken cancellationToken)
         {
             var destPath = Path.Combine(ModelsDirectory, download.FileName);
@@ -333,14 +340,18 @@ namespace WhisperSubs.Setup
             try
             {
                 var currentVariant = variant;
-                string? originalError = null;
+                BinaryProblem? originalError = null;
 
                 while (true)
                 {
-                    string? validationError;
+                    // Built before the install, so it is saved together with the variant it explains.
+                    var fallbackNote = originalError == null
+                        ? ""
+                        : BinaryFallback.Note(CrispAsrCatalog.GetAvailableVariants(platform), variant, originalError, currentVariant);
+                    BinaryProblem? validationError;
                     try
                     {
-                        validationError = await DownloadAndValidateVariantAsync(currentVariant, cancellationToken);
+                        validationError = await DownloadAndValidateVariantAsync(currentVariant, fallbackNote, cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && originalError != null)
                     {
@@ -348,7 +359,7 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _error = originalError;
+                            _error = originalError.ToString();
                             _progressMessage = $"crispasr could not be validated; the previous installation was preserved: {originalError} " +
                                 $"(fallback '{currentVariant}' also failed: {ex.Message})";
                         }
@@ -360,9 +371,7 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _progressMessage = currentVariant == variant
-                                ? "crispasr downloaded successfully."
-                                : $"crispasr '{variant}' failed validation ({originalError}); installed the '{currentVariant}' build instead.";
+                            _progressMessage = fallbackNote.Length > 0 ? fallbackNote : "crispasr downloaded successfully.";
                         }
                         _logger.LogInformation("crispasr ({Variant}) downloaded and config updated", currentVariant);
                         return;
@@ -378,7 +387,7 @@ namespace WhisperSubs.Setup
                         {
                             _progress = 100;
                             _progressMessage = $"crispasr could not be validated; the previous installation was preserved: {validationError}";
-                            _error = validationError;
+                            _error = validationError.ToString();
                         }
                         return;
                     }
@@ -409,7 +418,7 @@ namespace WhisperSubs.Setup
         }
 
         [ExcludeFromCodeCoverage(Justification = "HTTP download + archive extraction + process validation")]
-        private async Task<string?> DownloadAndValidateVariantAsync(string variant, CancellationToken cancellationToken)
+        private async Task<BinaryProblem?> DownloadAndValidateVariantAsync(string variant, string fallbackNote, CancellationToken cancellationToken)
         {
             var platform = GetPlatformIdentifier();
             var assetName = CrispAsrCatalog.GetAssetName(platform, variant);
@@ -443,7 +452,7 @@ namespace WhisperSubs.Setup
                 var stagedExePath = FindInstalledBinary(stagingDirectory, platform);
                 if (stagedExePath == null)
                 {
-                    return $"Extracted archive but could not find {CrispAsrCatalog.ExecutableFileName(platform)} inside it.";
+                    return new BinaryProblem($"Extracted archive but could not find {CrispAsrCatalog.ExecutableFileName(platform)} inside it.");
                 }
 
                 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -452,7 +461,7 @@ namespace WhisperSubs.Setup
                     if (chmod == null || !chmod.WaitForExit(5000) || chmod.ExitCode != 0)
                     {
                         try { chmod?.Kill(entireProcessTree: true); } catch { }
-                        return "Could not mark crispasr as executable.";
+                        return new BinaryProblem("Could not mark crispasr as executable.");
                     }
                 }
 
@@ -464,12 +473,14 @@ namespace WhisperSubs.Setup
                 var config = Plugin.Instance.Configuration;
                 var previousBinaryPath = config.CrispAsrBinaryPath;
                 var previousBinaryVariant = config.CrispAsrBinaryVariant;
+                var previousFallbackNote = config.CrispAsrBinaryFallbackNote;
                 var previousBinaryVersion = config.CrispAsrBinaryVersion;
                 try
                 {
                     config.CrispAsrBinaryPath = FindInstalledBinary()
                         ?? throw new InvalidOperationException("Installed crispasr could not be located after promotion.");
                     config.CrispAsrBinaryVariant = variant;
+                    config.CrispAsrBinaryFallbackNote = fallbackNote;
                     config.CrispAsrBinaryVersion = CrispAsrCatalog.Version;
                     Plugin.Instance.SaveConfiguration();
                     CompleteDirectoryPromotion(binaryBackupDirectory);
@@ -478,6 +489,7 @@ namespace WhisperSubs.Setup
                 {
                     config.CrispAsrBinaryPath = previousBinaryPath;
                     config.CrispAsrBinaryVariant = previousBinaryVariant;
+                    config.CrispAsrBinaryFallbackNote = previousFallbackNote;
                     config.CrispAsrBinaryVersion = previousBinaryVersion;
                     try
                     {
@@ -581,7 +593,7 @@ namespace WhisperSubs.Setup
         /// user-facing reason.
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Spawns the binary for validation")]
-        internal async Task<string?> ValidateBinaryAsync(string binaryPath, string variant, CancellationToken cancellationToken)
+        internal async Task<BinaryProblem?> ValidateBinaryAsync(string binaryPath, string variant, CancellationToken cancellationToken)
         {
             var help = new ProcessStartInfo
             {
@@ -595,13 +607,13 @@ namespace WhisperSubs.Setup
             try
             {
                 var result = await RunProcessAsync(help, TimeSpan.FromSeconds(30), cancellationToken, "Could not launch crispasr.");
-                if (result.TimedOut) return "crispasr did not respond to --help within 30 seconds.";
+                if (result.TimedOut) return new BinaryProblem("crispasr did not respond to --help within 30 seconds.");
                 var failure = DescribeProbeFailure(result.ExitCode, result.Stderr, variant, "--help");
                 if (failure != null) return failure;
             }
             catch (InvalidOperationException ex)
             {
-                return $"Could not launch crispasr for validation: {ex.InnerException?.Message ?? ex.Message}";
+                return new BinaryProblem($"Could not launch crispasr for validation: {ex.InnerException?.Message ?? ex.Message}");
             }
 
             // Probe every model this binary will serve, so a GPU build that cannot run one of them is
@@ -636,15 +648,15 @@ namespace WhisperSubs.Setup
         /// normal for silence) is a pass.
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Spawns the binary for validation")]
-        internal Task<string?> RunInferenceProbeAsync(string binaryPath, string modelPath, string variant, CancellationToken cancellationToken)
+        internal Task<BinaryProblem?> RunInferenceProbeAsync(string binaryPath, string modelPath, string variant, CancellationToken cancellationToken)
             => RunInferenceProbeAsync(binaryPath, modelPath, variant, cancellationToken, BuildValidationArguments, "a Canary inference on silence", "Canary");
 
         /// <summary>The Qwen3-ASR version of the inference probe: same silence, the Qwen3 flags.</summary>
-        internal Task<string?> RunQwen3InferenceProbeAsync(string binaryPath, string modelPath, string variant, CancellationToken cancellationToken)
+        internal Task<BinaryProblem?> RunQwen3InferenceProbeAsync(string binaryPath, string modelPath, string variant, CancellationToken cancellationToken)
             => RunInferenceProbeAsync(binaryPath, modelPath, variant, cancellationToken, BuildQwen3ValidationArguments, "a Qwen3-ASR inference on silence", "Qwen3-ASR");
 
         [ExcludeFromCodeCoverage(Justification = "Spawns the binary for validation")]
-        private async Task<string?> RunInferenceProbeAsync(
+        private async Task<BinaryProblem?> RunInferenceProbeAsync(
             string binaryPath, string modelPath, string variant, CancellationToken cancellationToken,
             Func<string, string, string, string, IReadOnlyList<string>> buildArguments, string probeName, string engine)
         {
@@ -676,13 +688,13 @@ namespace WhisperSubs.Setup
                 var result = await RunProcessAsync(startInfo, InferenceProbeTimeout, cancellationToken, "Could not launch crispasr.");
                 if (result.TimedOut)
                 {
-                    return $"crispasr did not finish a one-second {engine} inference within {InferenceProbeTimeout.TotalMinutes:F0} minutes.";
+                    return new BinaryProblem($"crispasr did not finish a one-second {engine} inference within {InferenceProbeTimeout.TotalMinutes:F0} minutes.");
                 }
                 return DescribeProbeFailure(result.ExitCode, result.Stderr, variant, probeName);
             }
             catch (InvalidOperationException ex)
             {
-                return $"Could not launch crispasr for validation: {ex.InnerException?.Message ?? ex.Message}";
+                return new BinaryProblem($"Could not launch crispasr for validation: {ex.InnerException?.Message ?? ex.Message}");
             }
             finally
             {
@@ -733,7 +745,7 @@ namespace WhisperSubs.Setup
         /// Maps a validation probe's exit code and stderr to a user-facing reason, or null on exit 0.
         /// Pure so the mapping is unit-testable.
         /// </summary>
-        internal static string? DescribeProbeFailure(int exitCode, string? stderr, string variant, string probeName)
+        internal static BinaryProblem? DescribeProbeFailure(int exitCode, string? stderr, string variant, string probeName)
         {
             if (exitCode == 0) return null;
             var text = stderr ?? "";
@@ -744,20 +756,20 @@ namespace WhisperSubs.Setup
             {
                 var lib = library.Success ? library.Groups[1].Value : "a shared library";
                 var installHint = WhisperSetupService.GetInstallHint(lib);
-                return isCpu
-                    ? $"Missing {lib}. Install it in your container ({installHint})."
-                    : $"Missing {lib}. Try the CPU variant, or install the library in your container ({installHint}).";
+                return new BinaryProblem($"Missing {lib}.", isCpu
+                    ? $"Install it in your container ({installHint})."
+                    : $"Try the CPU variant, or install the library in your container ({installHint}).", lib);
             }
 
             if (exitCode == 132 || exitCode == 134 || exitCode == 135)
             {
-                return $"crispasr crashed during {probeName} (exit {exitCode}). This CPU, GPU driver or native library "
-                     + "likely does not support the selected build.";
+                return new BinaryProblem($"crispasr crashed during {probeName} (exit {exitCode}). This CPU, GPU driver or native library "
+                     + "likely does not support the selected build.");
             }
 
             var detail = text.Trim();
             if (detail.Length > 500) detail = detail[^500..];
-            return $"crispasr failed {probeName} with exit code {exitCode}" + (detail.Length == 0 ? "." : $": {detail}");
+            return new BinaryProblem($"crispasr failed {probeName} with exit code {exitCode}" + (detail.Length == 0 ? "." : $": {detail}"));
         }
 
         private readonly record struct ProcessResult(int ExitCode, string Stderr, bool TimedOut);
@@ -864,6 +876,10 @@ namespace WhisperSubs.Setup
         public string Platform { get; set; } = "";
         public bool SetupComplete { get; set; }
         public string InstalledVariant { get; set; } = "";
+        /// <summary>Display name of the installed build, empty when the binary in use is not the plugin's download.</summary>
+        public string InstalledVariantName { get; set; } = "";
+        /// <summary>Why another build than the chosen one is installed, empty when no fallback happened.</summary>
+        public string FallbackNote { get; set; } = "";
         public string InstalledVersion { get; set; } = "";
         public string PinnedVersion { get; set; } = "";
         public string InstalledModelQuant { get; set; } = "";
