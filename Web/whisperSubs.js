@@ -27,6 +27,7 @@
         return id;
     }
 
+    // A failed lookup rejects, so resolveMode shows nothing and the next render asks again.
     function checkAdmin() {
         var id = currentUser();
         if (isAdmin !== null) return Promise.resolve(isAdmin);
@@ -34,7 +35,7 @@
             var admin = !!(user && user.Policy && user.Policy.IsAdministrator);
             if (id === cachedFor) isAdmin = admin;
             return admin;
-        }).catch(function () { return false; });
+        });
     }
 
     // A failed lookup answers "disabled" for now but is not cached, so the next page asks again.
@@ -217,6 +218,7 @@
             var status = document.createElement('div');
             status.className = 'whisperSubsTranslateStatus';
             status.setAttribute('role', 'status');
+            status.style.overflowWrap = 'anywhere'; // a server's reason can hold a long address
             function setStatus(text) {
                 status.textContent = text;
                 status.style.marginBottom = '1em';

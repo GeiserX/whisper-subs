@@ -72,7 +72,7 @@ function loadPage() {
   page.addApiClient = () => {
     window.ApiClient = context.ApiClient = {
       getCurrentUserId: () => page.user?.Id ?? null,
-      getCurrentUser: async () => { const user = page.user; await page.adminAnswer; return user; },
+      getCurrentUser: async () => { if (page.failUser) throw { status: 500 }; const user = page.user; await page.adminAnswer; return user; },
       getItem: async () => ({ Type: page.itemType }),
       getUrl: path => path,
       ajax: async ({ url }) => {
@@ -209,6 +209,17 @@ const tests = {
 };
 
 Object.assign(tests, {
+  async 'an admin whose role lookup fails is not offered the viewer button'() {
+    const page = await signedInPage('viewer', false);
+    page.signIn('admin', true);
+    page.failUser = true;
+    await page.openItem();
+    assert.equal(page.button(), null);
+    page.failUser = false;
+    await page.openItem();
+    assert.equal(page.button()?.label.textContent, 'Subtitles');
+  },
+
   async 'the reason the server gives for refusing stays on screen'() {
     const page = await signedInPage('admin', true);
     page.refusal = 'Nothing is set up';
