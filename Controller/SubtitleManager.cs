@@ -867,8 +867,10 @@ namespace WhisperSubs.Controller
                         item, provider, lang, mediaPath, force, cancellationToken,
                         continueFromSeconds: nextWindowStart, heldCueText: nextHeldText, heldCueDurationSeconds: nextHeldDuration,
                         resolvedLanguage: Qwen3Provider.NormalizeLanguage(transcribeLanguage));
-                    // The top of that call may find the file complete and report a skip; for this run it is a success.
-                    return rest.Outcome == GenerationOutcome.Skipped ? (GenerationOutcome.Succeeded, null) : rest;
+                    // That call skips when the rest is silent or the file is complete. For this run it is a success,
+                    // when there is a subtitle at all.
+                    return rest.Outcome == GenerationOutcome.Skipped && !string.IsNullOrWhiteSpace(srtContent)
+                        ? (GenerationOutcome.Succeeded, null) : rest;
                 }
 
                 if (string.IsNullOrWhiteSpace(srtContent))

@@ -53,7 +53,7 @@ namespace WhisperSubs.Controller
         internal static readonly TimeSpan Kept = TimeSpan.FromDays(1);
         internal const int MaxEntries = 5000;
 
-        private sealed record Entry(Guid ItemId, Guid[] Within, string? Target, JobResult Result, string? Reason, DateTime At);
+        internal sealed record Entry(Guid ItemId, Guid[] Within, string? Target, JobResult Result, string? Reason, DateTime At);
 
         private readonly Dictionary<string, Entry> _entries = new();
 
@@ -66,12 +66,15 @@ namespace WhisperSubs.Controller
                 _entries.Remove(old);
         }
 
+        internal Entry[] Entries() => _entries.Values.ToArray();
+
         /// <summary>
         /// Sums up the jobs for <paramref name="itemId"/>, one row per target, subtitles in the spoken language
-        /// first. <paramref name="live"/> holds the queued and running jobs.
+        /// first. <paramref name="live"/> holds the queued and running jobs, <paramref name="ended"/> the results.
         /// </summary>
-        internal List<ItemJobs> Summarize(
-            Guid itemId, IEnumerable<(SubtitleWorkItem Job, bool Running)> live, int progress, string? waitReason, DateTime now)
+        internal static List<ItemJobs> Summarize(
+            Guid itemId, IEnumerable<(SubtitleWorkItem Job, bool Running)> live, IEnumerable<Entry> ended, int progress,
+            string? waitReason, DateTime now)
         {
             var rows = new Dictionary<string, ItemJobs>();
             ItemJobs Row(string? target)
@@ -81,7 +84,7 @@ namespace WhisperSubs.Controller
             }
 
             var counted = new HashSet<(Guid, string?)>();
-            foreach (var (job, running) in live.Where(l => Covers(itemId, l.Job.Item.Id, Containers(l.Job.Item)))
+            foreach (var (job, running) in live.Where(l => Covers(itemId, l.Job.Item))
                          .OrderByDescending(l => l.Running))
             {
                 if (!counted.Add((job.Item.Id, job.Target))) continue;
@@ -95,11 +98,11 @@ namespace WhisperSubs.Controller
                 {
                     row.Waiting++;
                     row.Retrying |= job.RetryCount > 0;
-                    row.Reason = waitReason;
+                    row.Reason ??= job.WaitReason ?? waitReason;
                 }
             }
 
-            foreach (var e in _entries.Values.Where(e => now - e.At < Kept && Covers(itemId, e.ItemId, e.Within))
+            foreach (var e in ended.Where(e => now - e.At < Kept && (e.ItemId == itemId || e.Within.Contains(itemId)))
                          .OrderByDescending(e => e.At))
             {
                 if (!counted.Add((e.ItemId, e.Target))) continue;
@@ -117,7 +120,9 @@ namespace WhisperSubs.Controller
             return rows.OrderBy(r => r.Key, StringComparer.Ordinal).Select(r => r.Value).ToList();
         }
 
-        private static bool Covers(Guid asked, Guid itemId, Guid[] within) => asked == itemId || within.Contains(asked);
+        // The same question as Containers answers, without an array for each of thousands of queued jobs.
+        private static bool Covers(Guid asked, BaseItem item)
+            => asked == item.Id || asked == item.ParentId || (item is Episode e && (asked == e.SeasonId || asked == e.SeriesId));
 
         private static Guid[] Containers(BaseItem item)
             => item is Episode e ? new[] { e.SeasonId, e.SeriesId, e.ParentId } : new[] { item.ParentId };

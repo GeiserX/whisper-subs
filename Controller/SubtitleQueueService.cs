@@ -52,6 +52,12 @@ namespace WhisperSubs.Controller
         /// a generate job for the same item, and next to a translate job for another target.
         /// </summary>
         public string? Target { get; init; }
+
+        /// <summary>
+        /// Why this job waits although nothing is wrong with it, for example because no worker that makes its
+        /// target is available. Null in every other case. For the item page only, so it is not persisted.
+        /// </summary>
+        internal string? WaitReason { get; set; }
     }
 
     public class QueueEntry
@@ -143,18 +149,40 @@ namespace WhisperSubs.Controller
         /// <summary>The jobs for a title, or for the titles in a season, show or album, one row per target.</summary>
         internal List<ItemJobs> JobsFor(System.Guid itemId)
         {
+            List<(SubtitleWorkItem Job, bool Running)> live;
+            JobHistory.Entry[] ended;
+            int progress;
+            string? waitReason;
+            // Only copies under the gate: with thousands of jobs, the search below must not hold up the queue.
             lock (_dispatchGate)
             {
-                var live = _lanes.Snapshot().Select(e => (e.Value, false))
-                    .Concat(_inFlight.Values.Where(w => w != null).Select(w => (w!, true)));
-                // One number for the whole server, so it says something about this job only when it runs alone.
-                var progress = _inFlight.Count == 1 && !IsTaskRunning ? _currentFileProgress : 0;
-                return _history.Summarize(itemId, live, progress, _pausedReason, System.DateTime.UtcNow);
+                live = _lanes.Snapshot().Select(e => (e.Value, false)).ToList();
+                foreach (var (key, job) in _inFlight)
+                    if (job != null) live.Add((job, IsRunning(key)));
+                ended = _history.Entries();
+                progress = _aloneKey != null && _inFlight.ContainsKey(_aloneKey) && !IsTaskRunning ? _currentFileProgress : 0;
+                waitReason = _pausedReason;
             }
+            return JobHistory.Summarize(itemId, live, ended, progress, waitReason, System.DateTime.UtcNow);
         }
 
-        /// <summary>Whether a job runs right now.</summary>
-        internal bool IsRunning(string key) => _inFlight.ContainsKey(key);
+        /// <summary>Whether a job runs right now. A job that waits for the drain to end has a reason to wait.</summary>
+        internal bool IsRunning(string key) => _inFlight.TryGetValue(key, out var job) && job?.WaitReason == null;
+
+        // The progress is one number for the whole server. This is the job it belongs to: the last one that
+        // started, when nothing ran next to it, else null. Guarded by _dispatchGate.
+        private string? _aloneKey;
+
+        // Reserves a job that starts now. Called under _dispatchGate.
+        private bool ReserveToRun(SubtitleWorkItem job)
+        {
+            var key = IdentityKey(job);
+            job.WaitReason = null;
+            if (!TryReserve(key, job)) return false;
+            _aloneKey = _inFlight.Count == 1 ? key : null;
+            if (_aloneKey != null) ResetFileProgress();   // else the last job's 100% shows until the engine starts
+            return true;
+        }
 
         // A job leaves the queue for good. Called under _dispatchGate, before it is removed from queue.json.
         private void EndJob(string key, SubtitleWorkItem? job, JobResult result, string? reason)
@@ -704,7 +732,8 @@ namespace WhisperSubs.Controller
                     Force = wi.Force,
                     Tier = wi.Tier,
                     RetryCount = wi.RetryCount,
-                    Target = wi.Target
+                    Target = wi.Target,
+                    WaitReason = wi.WaitReason
                 }, MergeWork);
                 PersistQueue();
             }
@@ -840,7 +869,7 @@ namespace WhisperSubs.Controller
                     // which under _dispatchGate cannot happen for a freshly-dequeued item — but if it ever
                     // did, drop this copy rather than double-dispatch. queue.json is persisted either way
                     // (the item left the lanes).
-                    var reserved = TryReserve(IdentityKey(dequeued), dequeued);
+                    var reserved = ReserveToRun(dequeued);
                     PersistQueue();
                     if (reserved)
                     {
@@ -873,7 +902,7 @@ namespace WhisperSubs.Controller
             {
                 if (_lanes.TryTakeFirst(wi => walk.Visit(requirementsOf(wi)), out var taken) && taken != null)
                 {
-                    var reserved = TryReserve(IdentityKey(taken), taken);
+                    var reserved = ReserveToRun(taken);
                     PersistQueue();
                     if (reserved)
                     {
@@ -1424,7 +1453,6 @@ namespace WhisperSubs.Controller
                     var label = wi.Target == null ? wi.Item.Name : $"{wi.Item.Name} ({wi.Target})";
                     _currentItemName = label;
                     _pausedReason = null;
-                    if (_inFlight.Count == 1) ResetFileProgress();   // else the last job's 100% shows until the engine starts
                     pool.SetCurrent(l.Key, label);   // "what's running where" — surfaced in the status panel
                     logger.LogInformation("[Dispatch] Processing {ItemName} [{Tier}] on {Worker} ({Remaining} remaining)",
                         label, wi.Tier, l.Worker.Name, _lanes.Count);
@@ -1495,6 +1523,7 @@ namespace WhisperSubs.Controller
                             // the next drain, which re-checks the local engine first.
                             _lastError = ex.Message;
                             wi.Completion?.TrySetException(ex);
+                            wi.WaitReason = ex.Message;
                             parked.Enqueue(wi);
                             logger.LogWarning("[Dispatch] {ItemName} waits for the next run: no worker that makes '{Target}' is available — {Reason}",
                                 wi.Item.Name, wi.Target, ex.Message);
@@ -1593,7 +1622,6 @@ namespace WhisperSubs.Controller
                 {
                     logger.LogWarning("[Dispatch] Paused with {Count} translate job(s) kept for the next run — no worker that makes their language is available",
                         parked.Count);
-                    _pausedReason = _lastError;
                     while (parked.TryDequeue(out var held)) RequeueWithoutRetry(held);
                     paused = true;
                 }

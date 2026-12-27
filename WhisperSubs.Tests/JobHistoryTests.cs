@@ -20,7 +20,7 @@ public class JobHistoryTests
         => new() { Item = item, Language = "auto", Target = target, RetryCount = retries };
 
     private static List<ItemJobs> Sum(JobHistory h, Guid id, params (SubtitleWorkItem, bool)[] live)
-        => h.Summarize(id, live, progress: 40, waitReason: "engine", Now);
+        => JobHistory.Summarize(id, live, h.Entries(), progress: 40, waitReason: "engine", Now);
 
     [Fact]
     public void ALiveJobCounts_InsteadOfTheLastResult()
@@ -52,7 +52,7 @@ public class JobHistoryTests
 
         var row = Assert.Single(Sum(h, film.Id));
         Assert.Equal((0, 1, 0), (row.Made, row.NothingNew, row.Failed));
-        Assert.Empty(h.Summarize(film.Id, Array.Empty<(SubtitleWorkItem, bool)>(), 0, null, Now.AddHours(24)));
+        Assert.Empty(JobHistory.Summarize(film.Id, Array.Empty<(SubtitleWorkItem, bool)>(), h.Entries(), 0, null, Now.AddHours(24)));
     }
 
     [Fact]
@@ -127,5 +127,47 @@ public class JobHistoryTests
         q.ReleaseInFlightAndPersist(key, JobResult.NothingNew);
         var last = Assert.Single(q.JobsFor(film.Id));
         Assert.Equal((0, 1), (last.Failed, last.NothingNew));
+    }
+
+    [Fact]
+    public void Progress_IsNeverTheNumberOfAnotherJob()
+    {
+        var q = new SubtitleQueueService { JobEnded = (_, _) => { } };
+        Movie a = Film(), b = Film(), c = Film();
+        foreach (var film in new[] { a, b, c }) q.Enqueue(film, "auto");
+        Assert.True(q.TryDequeuePriority(out _));
+        Assert.True(q.TryDequeuePriority(out _));
+        q.ReportFileProgress(100);
+        q.ReleaseInFlightAndPersist(SubtitleQueueService.IdentityKey(a.Id, "auto"), JobResult.Made);
+        Assert.Equal((1, 0), (q.JobsFor(b.Id)[0].Running, q.JobsFor(b.Id)[0].Progress));
+
+        q.ReleaseInFlightAndPersist(SubtitleQueueService.IdentityKey(b.Id, "auto"), JobResult.Made);
+        Assert.True(q.TryDequeuePriority(out _));
+        Assert.Equal(0, q.JobsFor(c.Id)[0].Progress);
+        q.ReportFileProgress(20);
+        Assert.Equal(20, q.JobsFor(c.Id)[0].Progress);
+    }
+
+    [Fact]
+    public void AJobThatWaitsForAnotherWorker_IsNotShownAsRunning()
+    {
+        var q = new SubtitleQueueService { JobEnded = (_, _) => { } };
+        var film = Film();
+        var key = SubtitleQueueService.IdentityKey(film.Id, "auto");
+        q.Enqueue(film, "auto");
+        Assert.True(q.TryDequeuePriority(out var job));
+        job!.WaitReason = "no French worker";
+        void Waits()
+        {
+            var row = Assert.Single(q.JobsFor(film.Id));
+            Assert.Equal((0, 1, "no French worker"), (row.Running, row.Waiting, row.Reason));
+            Assert.False(q.IsRunning(key));
+        }
+        Waits();
+        q.RequeueWithoutRetry(job);
+        Waits();
+        Assert.True(q.TryDequeuePriority(out _));
+        Assert.True(q.IsRunning(key));
+        Assert.Null(Assert.Single(q.JobsFor(film.Id)).Reason);
     }
 }

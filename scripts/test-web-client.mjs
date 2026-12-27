@@ -19,6 +19,7 @@ function element() {
     get textContent() { return el.text; },
     set textContent(value) { el.text = value; el.children.length = 0; },
     setAttribute() {},
+    remove() { el.isConnected = false; el.parentNode.children.splice(el.parentNode.children.indexOf(el), 1); },
     addEventListener(type, fn) { el.listeners[type] = fn; },
     appendChild(child) { child.parentNode?.children.splice(child.parentNode.children.indexOf(child), 1); child.parentNode = el; el.children.push(child); },
     insertAdjacentElement(where, other) { (where === 'afterbegin' ? el : el.parentNode).appendChild(other); },
@@ -34,6 +35,7 @@ function element() {
 function loadPage() {
   const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), content: element(), itemType: 'Movie', adminAnswer: null, requestStatus: null, jobs: [], user: null, failCapabilities: false };
   const observers = [];
+  const kept = []; // every page opened so far: Jellyfin leaves them in the document, hidden
   const window = {
     innerWidth: 1920,
     location: { hash: '#/details?id=item1' },
@@ -43,9 +45,12 @@ function loadPage() {
     body: null,
     addEventListener() {},
     createElement: element,
+    querySelectorAll: selectors => kept.flatMap(p => [...p.row.children, ...p.content.children])
+      .filter(el => selectors.split(', ').some(s => el.className.split(' ').includes(s.slice(1)))),
     querySelector: () => ({ querySelector: selector => {
       if (selector === '.detailPagePrimaryContent') return page.content;
       if (selector === '.whisperSubsJobStatus') return page.content.querySelector(selector);
+      if (selector === '.whisperSubsTranslateStatus') return page.content.querySelector(selector);
       return selector === '.btnWhisperSubsTranslate' ? page.list() : page.row;
     } }),
   };
@@ -94,6 +99,7 @@ function loadPage() {
           if (page.failJobs) throw { status: 500 };
           return { jobs: page.jobs };
         }
+        if (url.endsWith('/Request') && page.slowRequest) await page.slowRequest;
         if (url.endsWith('/Request')) return { state: 'Pending', itemCount: 2 };
         if (url.endsWith('/RequestStatus')) return page.requestStatus;
         return null;
@@ -103,17 +109,24 @@ function loadPage() {
   };
   page.signIn = (id, admin) => { page.user = { Id: id, Policy: { IsAdministrator: admin } }; };
   /** Jellyfin renders an item page: new button row, then a DOM mutation. */
-  page.openItem = async (width = 1920) => {
+  page.openItem = async (width = 1920, id = 'item1') => {
     window.innerWidth = width;
-    page.row = element();
-    page.content = element();
+    window.location.hash = '#/details?id=' + id;
+    kept.push({ id, row: page.row = element(), content: page.content = element() });
+    for (const o of observers) o.callback([]);
+    await page.tick();
+  };
+  /** Jellyfin shows an item page it kept. */
+  page.goBack = async id => {
+    window.location.hash = '#/details?id=' + id;
+    Object.assign(page, kept.find(p => p.id === id));
     for (const o of observers) o.callback([]);
     await page.tick();
   };
   page.resize = width => { window.innerWidth = width; page.resized(); };
   page.button = () => page.row.querySelector('.btnWhisperSubsDetail');
   /** The status lines under the title, as a person reads them. */
-  page.lines = () => page.content.querySelector('.whisperSubsJobStatus').children
+  page.lines = () => (page.content.querySelector('.whisperSubsJobStatus')?.children ?? [])
     .map(line => line.children.map(part => part.textContent).join(''));
   page.press = async () => { page.button().listeners.click({ preventDefault() {} }); await page.tick(); };
   page.list = () => page.row.querySelector('.btnWhisperSubsTranslate') ?? page.content.querySelector('.btnWhisperSubsTranslate');
@@ -382,6 +395,76 @@ Object.assign(tests, {
     assert.deepEqual(page.lines(), ['Subtitles: Being made now.'], 'asked as the wrong user');
     await page.openItem();
     assert.deepEqual(page.lines(), []);
+  },
+
+  async 'a page Jellyfin kept loses the controls and reasons of the last user'() {
+    const page = await signedInPage('admin', true);
+    page.jobs = [job({ failed: 1 }, { reason: 'secret', endedAt: today.toISOString() })];
+    await page.openItem();
+    assert.match(page.lines()[0], /secret/);
+    page.signIn('viewer', false);
+    await page.goBack('item1');
+    assert.deepEqual(page.lines(), []);
+    assert.equal(page.button().label.textContent, 'Request Subs');
+  },
+
+  async 'back on a page Jellyfin kept, a request still gets its answer'() {
+    const page = await signedInPage('viewer', false);
+    await page.openItem();
+    await page.openItem(1920, 'item2');
+    await page.goBack('item1');
+    await page.press();
+    page.requestStatus = { enabled: true, state: null, requests: [{ target: null, state: 'Declined', updatedAt: today.toISOString() }] };
+    await page.tick(15000);
+    assert.equal(page.button().disabled, false, 'the button stayed locked');
+    assert.deepEqual(page.lines(), [`Subtitles: An admin declined your request at ${at}.`]);
+  },
+
+  async 'back on a page Jellyfin kept, the lines are asked again'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    await page.openItem(1920, 'item2');
+    page.jobs = [job({ waiting: 1 })];
+    await page.goBack('item1');
+    assert.deepEqual(page.lines(), ['Subtitles: Waiting in the queue.']);
+  },
+
+  async 'an answer that arrives during a press does not free the button'() {
+    const page = await signedInPage('viewer', false);
+    page.requestStatus = { enabled: true, state: null, requests: [{ target: 'fr', state: 'Pending', updatedAt: today.toISOString() }] };
+    await page.openItem();
+    let answer;
+    page.slowRequest = new Promise(resolve => { answer = resolve; });
+    await page.press();
+    await page.tick(15000);
+    assert.equal(page.button().disabled, true);
+    answer();
+    await page.tick();
+  },
+
+  async 'a finished request does not promise a new subtitle'() {
+    const page = await signedInPage('viewer', false);
+    const request = state => ({ enabled: true, state: null, requests: [{ target: null, state, updatedAt: today.toISOString() }] });
+    page.requestStatus = request('Queued');
+    await page.openItem();
+    page.requestStatus = request('Completed');
+    await page.tick(15000);
+    assert.deepEqual(page.lines(), [`Subtitles: Your request was finished at ${at}. If the subtitle is not in the list, reload this page.`]);
+  },
+
+  async 'the message of a translation goes when its line comes later'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    page.failJobs = true;
+    page.list().value = 'fr';
+    page.list().listeners.change();
+    await page.tick();
+    const message = () => page.content.querySelector('.whisperSubsTranslateStatus').textContent;
+    assert.match(message(), /Queued 1/);
+    page.failJobs = false;
+    page.jobs = [job({ failed: 1 }, { target: 'fr', endedAt: today.toISOString() })];
+    await page.tick(15000);
+    assert.equal(message(), '');
   },
 });
 
