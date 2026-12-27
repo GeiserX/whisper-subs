@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+// Runs Web/whisperSubs.js the way Jellyfin loads it: from <head>, before <body> exists and before
+// anyone is signed in (issue #259). check-web-js.mjs only parses the file, so it cannot see a script
+// that throws on its first line of real work.
+//
+// Run: node scripts/test-web-client.mjs
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createContext, runInContext } from 'node:vm';
+
+const source = readFileSync(new URL('../Web/whisperSubs.js', import.meta.url), 'utf8');
+
+/** Enough of an element for the script to build its button on: children are found by class name. */
+function element() {
+  const el = {
+    className: '', textContent: '', style: {}, children: [], listeners: {},
+    setAttribute() {},
+    addEventListener(type, fn) { el.listeners[type] = fn; },
+    appendChild(child) { child.parentNode = el; el.children.push(child); },
+    insertAdjacentElement(_where, other) { el.parentNode?.appendChild(other); },
+    querySelector(selector) {
+      if (selector === '.detailButton-icon-text') return (el.label ??= element());
+      return el.children.find(c => c.className.split(' ').includes(selector.slice(1))) ?? null;
+    },
+  };
+  return el;
+}
+
+/** Loads the script into a page with no body, no ApiClient and nobody signed in. */
+function loadPage() {
+  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), user: null, failCapabilities: false };
+  const observers = [];
+  const window = {
+    location: { hash: '#/details?id=item1' },
+    addEventListener() {},
+  };
+  const document = {
+    body: null,
+    addEventListener() {},
+    createElement: element,
+    querySelector: () => ({ querySelector: s => (s === '.detailPagePrimaryContent' ? null : page.row) }),
+  };
+  const context = createContext({
+    window, document, URLSearchParams,
+    console: { log() {}, debug() {} },
+    setTimeout: fn => page.timers.push(fn),
+    clearTimeout: id => { page.timers[id - 1] = null; },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) {
+        assert.ok(target, 'observed a null body');
+        page.observed.push(target);
+        observers.push(this);
+      }
+      disconnect() {}
+    },
+  });
+
+  /** Runs every timer that is due, and lets the promises they start settle. */
+  page.tick = async () => {
+    const due = page.timers.slice();
+    page.timers.fill(null);
+    for (const fn of due) fn?.();
+    for (let i = 0; i < 20; i++) await null;
+  };
+  page.addBody = () => { document.body = element(); };
+  page.addApiClient = () => {
+    window.ApiClient = context.ApiClient = {
+      getCurrentUserId: () => page.user?.Id ?? null,
+      getCurrentUser: async () => page.user,
+      getItem: async () => ({ MediaType: 'Video' }),
+      getUrl: path => path,
+      ajax: async ({ url }) => {
+        page.requests.push(url);
+        if (url.endsWith('Capabilities')) {
+          if (page.failCapabilities) throw { status: 401 };
+          return { enabled: true };
+        }
+        if (url.endsWith('TranslationTargets')) return [{ code: 'fr', name: 'French' }];
+        if (url.endsWith('GenerateAll')) return { queued: 1 };
+        return null;
+      },
+    };
+    window.Dashboard = context.Dashboard = { alert: message => page.toasts.push(message) };
+  };
+  page.signIn = (id, admin) => { page.user = { Id: id, Policy: { IsAdministrator: admin } }; };
+  /** Jellyfin renders an item page: new button row, then a DOM mutation. */
+  page.openItem = async () => {
+    page.row = element();
+    for (const o of observers) o.callback([]);
+    await page.tick();
+  };
+  page.button = () => page.row.querySelector('.btnWhisperSubsDetail');
+  page.list = () => page.row.querySelector('.btnWhisperSubsTranslate');
+
+  runInContext(source, context, { filename: 'Web/whisperSubs.js' });
+  return page;
+}
+
+async function signedInPage(id, admin) {
+  const page = loadPage();
+  page.addBody();
+  page.addApiClient();
+  page.signIn(id, admin);
+  await page.tick();
+  return page;
+}
+
+const tests = {
+  async 'waits for the body and for a signed-in user, then adds the controls'() {
+    const page = loadPage();
+    await page.tick();
+    page.addBody();
+    await page.tick();
+    page.addApiClient();
+    await page.tick();
+    assert.deepEqual(page.requests, [], 'asked the server before anyone signed in');
+
+    page.signIn('viewer', false);
+    await page.tick();
+    assert.equal(page.observed.length, 1);
+    await page.openItem();
+    assert.equal(page.button()?.label.textContent, 'Request Subs');
+    assert.ok(page.list(), 'no "Translate into" list');
+  },
+
+  async 'a user who is already signed in still waits for the body'() {
+    const page = loadPage();
+    page.addApiClient();
+    page.signIn('admin', true);
+    await page.tick();
+    page.addBody();
+    await page.tick();
+    await page.openItem();
+    assert.equal(page.button()?.label.textContent, 'Subtitles');
+  },
+
+  async 'a second user on the same page gets their own controls'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    assert.equal(page.button()?.label.textContent, 'Subtitles');
+
+    page.signIn('viewer', false);
+    await page.openItem();
+    assert.equal(page.button()?.label.textContent, 'Request Subs');
+  },
+
+  async 'a failed capabilities lookup is asked again on the next item'() {
+    const page = await signedInPage('viewer', false);
+    page.failCapabilities = true;
+    page.signIn('viewer2', false);
+    await page.openItem();
+    assert.equal(page.button(), null);
+
+    page.failCapabilities = false;
+    await page.openItem();
+    assert.equal(page.button()?.label.textContent, 'Request Subs');
+  },
+
+  async 'pressing the button tells the person what happened'() {
+    const page = await signedInPage('admin', true);
+    await page.openItem();
+    page.button().listeners.click({ preventDefault() {} });
+    await page.tick();
+    assert.equal(page.toasts.at(-1), 'WhisperSubs: Queued 1 item(s) for subtitle generation');
+  },
+};
+
+let failures = 0;
+for (const [name, run] of Object.entries(tests)) {
+  try {
+    await run();
+    console.log(`✓ ${name}`);
+  } catch (err) {
+    failures++;
+    console.error(`✗ ${name}\n  ${err.message}`);
+  }
+}
+process.exit(failures ? 1 : 0);

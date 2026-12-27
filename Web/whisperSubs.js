@@ -8,31 +8,48 @@
 (function () {
     'use strict';
 
+    var cachedFor = null;     // user id that isAdmin and caps belong to
     var isAdmin = null;
     var caps = null;          // { enabled, autoApprove } from Requests/Capabilities (non-admins only)
     var translationTargets = null;   // [{ code, name }] from TranslationTargets, cached
     var pendingItemId = null;
     var menuObserver = null;
 
+    // Jellyfin's web client signs out and in without reloading the page, so what one user may do must not
+    // answer for the next one. Returns the signed-in user's id, dropping the cache when it changed.
+    function currentUser() {
+        var id = ApiClient.getCurrentUserId();
+        if (id !== cachedFor) {
+            cachedFor = id;
+            isAdmin = null;
+            caps = null;
+        }
+        return id;
+    }
+
     function checkAdmin() {
+        var id = currentUser();
         if (isAdmin !== null) return Promise.resolve(isAdmin);
         return ApiClient.getCurrentUser().then(function (user) {
-            isAdmin = user && user.Policy && user.Policy.IsAdministrator;
-            return isAdmin;
+            var admin = !!(user && user.Policy && user.Policy.IsAdministrator);
+            if (id === cachedFor) isAdmin = admin;
+            return admin;
         }).catch(function () { return false; });
     }
 
+    // A failed lookup answers "disabled" for now but is not cached, so the next page asks again.
     function getCapabilities() {
+        var id = currentUser();
         if (caps !== null) return Promise.resolve(caps);
         try {
             var url = ApiClient.getUrl('Plugins/WhisperSubs/Requests/Capabilities');
             return ApiClient.ajax({ type: 'GET', url: url, dataType: 'json' }).then(function (resp) {
-                caps = typeof resp === 'string' ? JSON.parse(resp) : resp;
-                return caps;
-            }).catch(function () { caps = { enabled: false }; return caps; });
+                var found = typeof resp === 'string' ? JSON.parse(resp) : resp;
+                if (id === cachedFor) caps = found;
+                return found;
+            }).catch(function () { return { enabled: false }; });
         } catch (e) {
-            caps = { enabled: false };
-            return Promise.resolve(caps);
+            return Promise.resolve({ enabled: false });
         }
     }
 
@@ -66,7 +83,8 @@
     }
 
     function showToast(message) {
-        try { require(['toast'], function (toast) { toast(message); }); }
+        // Dashboard.alert with a string is the web client's toast, set through textContent.
+        try { Dashboard.alert(message); }
         catch (e) { console.log('[WhisperSubs] ' + message); }
     }
 
@@ -156,7 +174,7 @@
 
     // "Translate into…" next to the Subtitles button. Native <select>; option labels and every status
     // message go through textContent.
-    function injectTranslateControl(row, anchor, mode, itemId) {
+    function injectTranslateControl(page, row, anchor, mode, itemId) {
         Promise.all([getTranslationTargets(), isTranslatableItem(itemId)]).then(function (found) {
             var targets = found[0];
             if (!found[1]) return;
@@ -183,10 +201,13 @@
                 select.appendChild(opt);
             }
 
-            var status = document.createElement('span');
+            var status = document.createElement('div');
             status.className = 'whisperSubsTranslateStatus';
             status.setAttribute('role', 'status');
-            function setStatus(text) { status.textContent = text; }
+            function setStatus(text) {
+                status.textContent = text;
+                status.style.marginBottom = '1em';
+            }
 
             select.addEventListener('change', function () {
                 var code = select.value;
@@ -203,7 +224,16 @@
             } else {
                 row.appendChild(select);
             }
-            select.insertAdjacentElement('afterend', status);
+            row.style.flexWrap = 'wrap'; // a phone is too narrow for the buttons and the list on one line
+
+            // The message goes under the title bar, not in the button row: a long text there takes all the
+            // width and squeezes the item's title to nothing (issue #259).
+            var content = page.querySelector('.detailPagePrimaryContent');
+            if (content) {
+                content.insertAdjacentElement('afterbegin', status);
+            } else {
+                select.insertAdjacentElement('afterend', status);
+            }
         });
     }
 
@@ -418,7 +448,7 @@
                 });
 
                 row.appendChild(btn);
-                injectTranslateControl(row, btn, info.mode, itemId);
+                injectTranslateControl(page, row, btn, info.mode, itemId);
 
                 // For a user, reflect any existing active request on the button (persistent feedback).
                 if (info.mode === 'user') {
@@ -450,19 +480,30 @@
     window.addEventListener('hashchange', scheduleDetailInject);
     window.addEventListener('popstate', scheduleDetailInject);
     var detailObserver = new MutationObserver(scheduleDetailInject);
-    detailObserver.observe(document.body, { childList: true, subtree: true });
-    scheduleDetailInject(); // initial attempt
 
-    // Visible (console.log, not console.debug which browsers hide by default) so an admin can confirm
-    // in DevTools that the injected script actually loaded — and see which mode applies. (Issue #94/#112.)
-    console.log('[WhisperSubs] client script loaded');
-    resolveMode().then(function (info) {
-        if (info.mode === 'admin') {
-            console.log('[WhisperSubs] administrator — "Generate Subtitles" button + menu and "Translate into" list enabled');
-        } else if (info.mode === 'user') {
-            console.log('[WhisperSubs] user requests enabled — "Request Subtitles" button + menu and "Translate into" list enabled');
-        } else {
-            console.log('[WhisperSubs] no WhisperSubs entry: you are not an administrator and user requests are disabled by the admin');
+    // Our tag sits in <head> without defer, so this file runs before <body> exists and before anyone is
+    // signed in. Observing a null body throws and ends the script here, so wait for both (issue #259).
+    function start() {
+        if (!document.body || !window.ApiClient || !ApiClient.getCurrentUserId()) {
+            setTimeout(start, 500);
+            return;
         }
-    });
+
+        detailObserver.observe(document.body, { childList: true, subtree: true });
+        scheduleDetailInject(); // initial attempt
+
+        // Visible (console.log, not console.debug which browsers hide by default) so an admin can confirm
+        // in DevTools that the injected script actually loaded — and see which mode applies. (Issue #94/#112.)
+        console.log('[WhisperSubs] client script loaded');
+        resolveMode().then(function (info) {
+            if (info.mode === 'admin') {
+                console.log('[WhisperSubs] administrator — "Generate Subtitles" button + menu and "Translate into" list enabled');
+            } else if (info.mode === 'user') {
+                console.log('[WhisperSubs] user requests enabled — "Request Subtitles" button + menu and "Translate into" list enabled');
+            } else {
+                console.log('[WhisperSubs] no WhisperSubs entry: you are not an administrator and user requests are disabled by the admin');
+            }
+        });
+    }
+    start();
 })();
