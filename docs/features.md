@@ -42,12 +42,12 @@ description: "Features for Jellyfin 10.11+: nine Whisper models, Qwen3-ASR, Cana
 
 ### From the Jellyfin plugin repository (recommended)
 
-1. In Jellyfin, go to **Dashboard** > **Plugins** > **Repositories**.
+1. In Jellyfin, go to **Dashboard** > **Plugins** > **Manage Repositories**.
 2. Add a repository with this URL:
    ```
    https://geiserx.github.io/whisper-subs/manifest.json
    ```
-3. Go to **Catalog**, find **WhisperSubs**, and click **Install**.
+3. Go back to **Plugins**, choose **Available**, find **WhisperSubs**, and click **Install**.
 4. Restart Jellyfin.
 
 Then open **Dashboard** > **Plugins** > **WhisperSubs** and follow the [setup guide](docs/setup.md) to install the engine and a model.
@@ -128,7 +128,7 @@ Every setting on **Dashboard** > **Plugins** > **WhisperSubs** carries its own i
 Three more fields (`WhisperBinaryVariant`, `VocalSeparationBinaryVariant`, `VocalSeparationModelQuant`) record what the plugin downloaded. They are not meant to be edited by hand. `VadModelPath` is also written by the plugin when it downloads a VAD model, and a path inside its managed `vad/` directory is ignored in favour of the **Silero VAD model** selection once that model is on disk. Until the selected model has downloaded, an existing managed path stays in use. You can set it by hand to a custom Silero VAD ggml file outside that directory, and if that file exists it wins over the selection.
 
 ## In-page Generate Subtitles button
-The plugin injects a script tag into Jellyfin's `index.html` to add a **Generate Subtitles** entry to the item page. Direct on-disk injection is the default and needs a writable web root, which containers often do not have. If yours is read-only, install the [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin from `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` and WhisperSubs registers a serve-time injection instead, with no permission changes. Both mechanisms coexist safely. The status panel at the top of the settings page shows which one is active, and `Setup/InjectionStatus` reports the same in JSON.
+The plugin injects a script tag into Jellyfin's `index.html` to add a **Subtitles** button to the item page and a **Generate Subtitles** entry to the item's ⋮ menu. A viewer sees **Request Subs** and **Request Subtitles** instead, when you allow user requests. Direct on-disk injection is the default and needs a writable web root, which containers often do not have. If yours is read-only, install the [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin from `https://www.iamparadox.dev/jellyfin/plugins/manifest.json` and WhisperSubs registers a serve-time injection instead, with no permission changes. Both mechanisms coexist safely. The status panel at the top of the settings page shows which one is active, and `Setup/InjectionStatus` reports the same in JSON.
 
 ## REST API
 

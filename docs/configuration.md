@@ -204,7 +204,7 @@ The scheduled task treats an English title as finished only when every checked l
 
 ### Translate one title
 
-On a movie, episode, season or series page, **Translate into…** sits next to the Subtitles button. Pick a language and the plugin queues a translation into that language for that title, or for every episode of the season or series. It works with no checkbox ticked and with **Also create an English subtitle when a title has none** off.
+On a movie, episode, season or series page, **Translate into…** sits next to the Subtitles button, or under the title bar in a narrow window. Pick a language and the plugin queues a translation into that language for that title, or for every episode of the season or series. It works with no checkbox ticked and with **Also create an English subtitle when a title has none** off.
 
 - English comes from Whisper and works from any audio language. It needs a model that can translate. With a turbo model active on this server, English comes only from a worker that lists `en`, and without one the pick is refused.
 - The other 24 languages come from Canary and need English audio.
