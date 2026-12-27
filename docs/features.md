@@ -26,6 +26,7 @@ description: "Features for Jellyfin 10.11+: nine Whisper models, Qwen3-ASR, Cana
 - **Subtitle resume.** An interrupted transcription continues from its last timestamp instead of starting over.
 
 - **Scheduled task with a skip cache.** Daily at 2:00 AM and on startup by default. A persistent skip cache means repeat runs do not re-probe unchanged items.
+- **Reuse subtitles across versions.** Each version keeps its own job. A job can copy a missing full, forced or translated subtitle from another encode grouped in Jellyfin. WhisperSubs resumes partial full subtitles. The runtimes must be known and within two seconds. Audio languages must match in order, and the edition, part and 3D format must match. If the match is uncertain, the job runs as usual.
 - **Configurable output filenames.** The label and filename template are yours to change.
 
 ## Prerequisites

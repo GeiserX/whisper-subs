@@ -168,6 +168,13 @@ namespace WhisperSubs.Controller
                 try { if (Directory.Exists(d)) files.AddRange(MediaFolder.GetFiles(d, searchPattern)); }
                 catch { /* unreadable directory — skip */ }
             }
+            var config = Plugin.Instance?.Configuration;
+            if (files.Count != 0 && SharesSubtitles(item, force: false))
+            {
+                var template = SubtitleNaming.EffectiveTemplate(config?.SubtitleFilenameTemplate);
+                var label = config?.SubtitleLabel ?? SubtitleNaming.DefaultLabel;
+                files.RemoveAll(f => !SameCut.OwnFile(item.Path, Path.GetFileName(f), template, label));
+            }
             return files;
         }
 
@@ -282,7 +289,7 @@ namespace WhisperSubs.Controller
                     // Forced subs capture foreign-language inserts; governed by mode, not the toggle.
                     if (plan.ForcedPassApplies)
                     {
-                        var (outcome, error) = await GenerateForcedSubtitleAsync(item, provider, lang, mediaPath, cancellationToken);
+                        var (outcome, error) = await GenerateForcedSubtitleAsync(item, provider, lang, mediaPath, force, cancellationToken);
                         Record(outcome, error);
                     }
                 }
@@ -657,6 +664,89 @@ namespace WhisperSubs.Controller
                 requireText: !config.CountImageSubtitlesAsPresent);
         }
 
+        // A local alternate belongs to its owner. Parts and extras also have owners,
+        // so only follow that link if the owner actually lists this version.
+        private static Video? LocalOwner(Video video)
+        {
+            try
+            {
+                return BaseItem.LibraryManager?.GetItemById(video.OwnerId) is Video owner
+                    && owner.GetLocalAlternateVersionIds().Contains(video.Id) ? owner : null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
+        }
+
+        private static bool SharesSubtitles(BaseItem item, bool force)
+            => SameCut.CanReuse(item, Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false, force)
+                && (item.OwnerId == Guid.Empty || LocalOwner((Video)item) != null);
+
+        internal IEnumerable<Video> Siblings(Video video)
+        {
+            var member = video;
+            if (video.OwnerId != Guid.Empty)
+            {
+                if (LocalOwner(video) is not { } owner) yield break;
+                member = owner;
+            }
+
+            var primary = Guid.TryParse(member.PrimaryVersionId, out var id)
+                ? _libraryManager.GetItemById(id) as Video ?? member : member;
+            foreach (var version in primary.GetLinkedAlternateVersions().Prepend(primary).Append(member).DistinctBy(v => v.Id))
+            {
+                if (version.Id != video.Id) yield return version;
+                foreach (var local in version.GetLocalAlternateVersionIds())
+                    if (local != video.Id && _libraryManager.GetItemById(local) is Video sibling) yield return sibling;
+            }
+        }
+
+        // null means the pass still needs to run. If another writer won the race,
+        // skip the pass as well, or its normal save could replace that writer's file.
+        internal async Task<GenerationOutcome?> TryReuseAsync(BaseItem item, string mediaPath, SameCut pass,
+            bool force, CancellationToken token, string? target = null)
+        {
+            if (!SameCut.CanReuse(item, Plugin.Instance?.Configuration?.ShareSubtitlesAcrossSameCutVersions != false, force)
+                || !WhisperLanguages.Accepts(pass.Language)
+                || !(pass.Template.Contains("{.type}") || pass.Template.Contains("{type}"))) return null;
+
+            var video = (Video)item;
+            try
+            {
+                var siblings = Siblings(video).ToList();
+                if (siblings.Count == 0) return null;
+                var ownDirs = GeneratedArtifactDirectories(item, Path.GetDirectoryName(mediaPath));
+                if (pass.Paths(mediaPath, ownDirs).Any(File.Exists)) return GenerationOutcome.Skipped;
+                if (pass.Type == "forced" && ownDirs.Any(dir => NoForeignMarkerHolds(
+                    RebaseFilename(Path.ChangeExtension(mediaPath, $".{pass.Language}.forced.noforeignlang"), dir),
+                    Plugin.Instance?.Configuration?.UncoveredForcedLines ?? UncoveredForcedLineAction.Whisper))) return GenerationOutcome.Skipped;
+
+                IReadOnlyList<string?>? audio = null;
+                foreach (var sibling in siblings)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!SameCut.Matches(video, sibling) || ResolveMediaPath(sibling) is not { } path) continue;
+                    var dirs = GeneratedArtifactDirectories(sibling, Path.GetDirectoryName(path));
+                    foreach (var source in pass.Paths(path, dirs).Where(File.Exists))
+                    {
+                        audio ??= SubtitleStreamReader.GetAudioLanguages(item);
+                        if (!pass.SameAudio(audio, SubtitleStreamReader.GetAudioLanguages(sibling))) break;
+                        var content = await File.ReadAllTextAsync(source, token);
+                        if (!pass.Usable(content, Math.Max(video.RunTimeTicks!.Value, sibling.RunTimeTicks!.Value))) continue;
+
+                        target ??= ResolveSubtitleSavePath(item, pass.Target(mediaPath));
+                        if (!await SameCut.PublishAsync(content, target, token)) return GenerationOutcome.Skipped;
+                        _logger.LogInformation("Reused {Subtitle} from version {SourceVersion} ({SourceId})",
+                            Path.GetFileName(target), Path.GetFileName(path), sibling.Id);
+                        return GenerationOutcome.Succeeded;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "Could not reuse a subtitle for {ItemId}", item.Id);
+            }
+            return null;
+        }
+
         /// <summary>
         /// Generates a full (complete) subtitle file for a single language. Existing v2.5 behavior.
         /// </summary>
@@ -689,7 +779,11 @@ namespace WhisperSubs.Controller
             // install with a partial resumes it instead of restarting as a second file. Globs media +
             // metadata dirs (issue #101) and filters with the naming engine. Prefer the canonical path
             // when already on disk, else resume from whatever owned full file is found.
-            var ownedFullFiles = FindGeneratedFiles(item, Path.GetDirectoryName(mediaPath), Path.GetFileNameWithoutExtension(mediaPath) + ".*.srt")
+            var pass = new SameCut(template, label, lang, "", lang);
+            // Custom templates and collapsed dots in the title can defeat the legacy glob.
+            var ownedFullFiles = SharesSubtitles(item, force)
+                ? pass.Paths(mediaPath, GeneratedArtifactDirectories(item, Path.GetDirectoryName(mediaPath))).Where(File.Exists).ToList()
+                : FindGeneratedFiles(item, Path.GetDirectoryName(mediaPath), Path.GetFileNameWithoutExtension(mediaPath) + ".*.srt")
                 .Where(f =>
                 {
                     var name = Path.GetFileName(f);
@@ -711,17 +805,28 @@ namespace WhisperSubs.Controller
                 return (GenerationOutcome.Skipped, null);
             }
 
+            GenerationOutcome? reused = null;
+            if (existingSrtPath is null && continueFromSeconds < 0)
+            {
+                reused = await TryReuseAsync(item, mediaPath, pass, force, cancellationToken, srtPath);
+                if (reused == GenerationOutcome.Skipped) return (GenerationOutcome.Skipped, null);
+                if (reused == GenerationOutcome.Succeeded) existingSrtPath = srtPath;
+            }
+
             if (existingSrtPath is not null)
             {
                 existingSrt = await File.ReadAllTextAsync(existingSrtPath, cancellationToken);
                 var lastTimestamp = WhisperProvider.ParseLastSrtTimestamp(existingSrt);
                 var mediaDuration = await GetMediaDurationAsync(mediaPath, cancellationToken);
 
+                if (reused == GenerationOutcome.Succeeded && mediaDuration <= 0)
+                    mediaDuration = TimeSpan.FromTicks(item.RunTimeTicks!.Value).TotalSeconds;
+
                 if (mediaDuration > 0 && lastTimestamp >= mediaDuration - 30)
                 {
                     _logger.LogInformation("Subtitle already complete for {ItemName} [{Language}] ({Last:F0}s / {Duration:F0}s), skipping",
                         item.Name, lang, lastTimestamp, mediaDuration);
-                    return (GenerationOutcome.Skipped, null);
+                    return (reused ?? GenerationOutcome.Skipped, null);
                 }
 
                 if (lastTimestamp > 0)
@@ -1073,6 +1178,9 @@ namespace WhisperSubs.Controller
                     ?? "auto";
             }
 
+            if (await TryReuseAsync(item, mediaPath, new SameCut(template, label, "en", "translated", sourceLanguage),
+                force, cancellationToken, translatedSrtPath) is { } reused) return (reused, null);
+
             var tempAudioPath = Path.Combine(Path.GetTempPath(), $"{item.Id}_{Guid.NewGuid()}_translate.wav");
             _logger.LogInformation("Generating English translation for {ItemName} (source: {SourceLanguage})",
                 item.Name, sourceLanguage);
@@ -1299,6 +1407,13 @@ namespace WhisperSubs.Controller
 
                     try
                     {
+                        if (await TryReuseAsync(item, mediaPath, new SameCut(template, label, plan.Target, "translated", "en"),
+                            force, cancellationToken) is { } reused)
+                        {
+                            results.Add((reused, null));
+                            continue;
+                        }
+
                         // Take the engine before extracting audio, so a target no worker can take right now
                         // costs no extraction. Released at the end of this block.
                         using var engine = await engines.AcquireAsync(plan.Target, item.Name ?? string.Empty, cancellationToken);
@@ -1794,7 +1909,7 @@ namespace WhisperSubs.Controller
         [ExcludeFromCodeCoverage(Justification = "Orchestrates FFmpeg VAD + whisper language detection processes")]
         private async Task<(GenerationOutcome Outcome, Exception? Error)> GenerateForcedSubtitleAsync(
             BaseItem item, ISubtitleProvider provider, string primaryLanguage,
-            string mediaPath, CancellationToken cancellationToken)
+            string mediaPath, bool force, CancellationToken cancellationToken)
         {
             // Resolve actual primary language if "auto"
             string resolvedPrimary = primaryLanguage;
@@ -1846,7 +1961,10 @@ namespace WhisperSubs.Controller
             // "<name>.<lang>.<label>.forced.srt" instead of re-transcribing forced dialogue. Globs media +
             // metadata dirs (issue #101) and filters with the naming engine (Classify == Forced); the
             // content check is preserved so an empty forced file still regenerates.
-            var existingForced = FindGeneratedFiles(item, Path.GetDirectoryName(mediaPath), Path.GetFileNameWithoutExtension(mediaPath) + ".*.srt")
+            var pass = new SameCut(template, label, resolvedPrimary, "forced", resolvedPrimary);
+            var existingForced = SharesSubtitles(item, force)
+                ? pass.Paths(mediaPath, GeneratedArtifactDirectories(item, Path.GetDirectoryName(mediaPath))).Where(File.Exists).ToList()
+                : FindGeneratedFiles(item, Path.GetDirectoryName(mediaPath), Path.GetFileNameWithoutExtension(mediaPath) + ".*.srt")
                 .Where(f =>
                 {
                     var n = Path.GetFileName(f);
@@ -1871,6 +1989,9 @@ namespace WhisperSubs.Controller
                     item.Name, resolvedPrimary);
                 return (GenerationOutcome.Skipped, null);
             }
+
+            if (existingForced.Count == 0 && await TryReuseAsync(item, mediaPath, pass, force, cancellationToken, forcedSrtPath)
+                is { } reused) return (reused, null);
 
             var tempDir = Path.Combine(Path.GetTempPath(), $"whispersubs_{item.Id:N}_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
