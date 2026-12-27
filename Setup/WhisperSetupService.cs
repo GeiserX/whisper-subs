@@ -164,10 +164,15 @@ namespace WhisperSubs.Setup
 
             // Only the auto-downloaded binary can be attributed to a release. A manual path or a
             // PATH binary is the admin's to manage, and an empty recorded version means the download
-            // predates this tracking, so neither is flagged.
+            // predates this tracking, so neither is flagged. A download also sets the configured path, so
+            // compare the paths instead of asking whether one is configured.
+            var binaryPath = configBinaryValid ? config.WhisperBinaryPath
+                           : autoBinaryExists ? BinaryPath
+                           : null;
+            var isAutoDownloaded = BinaryFallback.IsDownloaded(binaryPath, BinaryPath);
             var pluginVersion = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? string.Empty;
             var binaryFromOlderRelease = IsBinaryFromOlderRelease(
-                isAutoDownloaded: autoBinaryExists && !configBinaryValid,
+                isAutoDownloaded: isAutoDownloaded,
                 installedVersion: config.WhisperBinaryVersion,
                 runningVersion: pluginVersion);
 
@@ -175,16 +180,16 @@ namespace WhisperSubs.Setup
             {
                 BinaryFound = binaryOk,
                 BinaryFoundInPath = inPath && !autoBinaryExists && !configBinaryValid,
-                BinaryPath = configBinaryValid ? config.WhisperBinaryPath
-                           : autoBinaryExists ? BinaryPath
-                           : inPath ? "whisper-cli (PATH)"
-                           : null,
+                BinaryPath = binaryPath ?? (inPath ? "whisper-cli (PATH)" : null),
                 ModelFound = modelOk,
                 ModelPath = configModelValid ? config.WhisperModelPath : autoModelPath,
                 Platform = GetPlatformIdentifier(),
                 SetupComplete = IsSetupComplete(binaryOk, modelOk, launchError),
                 BinaryLaunchError = launchError,
                 InstalledVariant = config.WhisperBinaryVariant,
+                InstalledVariantName = BinaryFallback.InstalledName(
+                    BinaryCatalog.Variants, config.WhisperBinaryVariant, binaryPath, BinaryPath),
+                FallbackNote = isAutoDownloaded ? config.WhisperBinaryFallbackNote : "",
                 InstalledBinaryVersion = config.WhisperBinaryVersion,
                 PluginVersion = pluginVersion,
                 BinaryFromOlderRelease = binaryFromOlderRelease,
@@ -654,13 +659,13 @@ namespace WhisperSubs.Setup
             try
             {
                 var currentVariant = variant;
-                string? originalError = null;
+                BinaryProblem? originalError = null;
 
                 // Iterative fallback walk (cuda12 -> cpu -> noavx, etc.). The chain is a finite DAG
                 // converging on a variant with no fallback, so this loop always terminates.
                 while (true)
                 {
-                    string? validationError;
+                    BinaryProblem? validationError;
                     try
                     {
                         validationError = await DownloadAndValidateVariantAsync(currentVariant, cancellationToken);
@@ -674,8 +679,8 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _error = originalError;
-                            _progressMessage = $"whisper-cli downloaded but may not work: {originalError} " +
+                            _error = originalError.ToString();
+                            _progressMessage = $"whisper-cli could not be validated; any previous download was kept: {originalError} " +
                                 $"(fallback '{currentVariant}' also failed: {ex.Message})";
                         }
                         return;
@@ -683,11 +688,15 @@ namespace WhisperSubs.Setup
 
                     if (validationError == null)
                     {
+                        var fallbackNote = originalError == null
+                            ? ""
+                            : BinaryFallback.Note(BinaryCatalog.Variants, variant, originalError, currentVariant);
                         var config = Plugin.Instance.Configuration;
                         config.WhisperBinaryPath = BinaryPath;
                         // Persist the variant that actually validated (after any fallback walk) so the
                         // setup page can re-offer it instead of re-defaulting to the recommendation.
                         config.WhisperBinaryVariant = currentVariant;
+                        config.WhisperBinaryFallbackNote = fallbackNote;
                         // Record the release this came from. The URL is version-pinned, so without this
                         // there is no way to tell a binary from a superseded release from a current one.
                         config.WhisperBinaryVersion =
@@ -697,7 +706,7 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _progressMessage = "whisper-cli downloaded successfully.";
+                            _progressMessage = fallbackNote.Length > 0 ? fallbackNote : "whisper-cli downloaded successfully.";
                         }
 
                         _logger.LogInformation("Binary downloaded to {Path} and config updated", BinaryPath);
@@ -713,10 +722,10 @@ namespace WhisperSubs.Setup
                         lock (_lock)
                         {
                             _progress = 100;
-                            _progressMessage = $"whisper-cli downloaded but may not work: {validationError}";
-                            _error = validationError;
+                            _progressMessage = $"whisper-cli could not be validated; any previous download was kept: {validationError}";
+                            _error = validationError.ToString();
                         }
-                        _logger.LogWarning("Binary downloaded to {Path} but NOT applied to config: {Error}", BinaryPath, validationError);
+                        _logger.LogWarning("whisper-cli failed validation and was not installed: {Error}", validationError);
                         return;
                     }
 
@@ -747,11 +756,12 @@ namespace WhisperSubs.Setup
 
         /// <summary>
         /// Downloads and validates a single binary variant. Returns null if the binary launches
-        /// successfully, or a user-friendly error string if validation failed (e.g. missing
-        /// shared library). Does NOT touch the <c>_isRunning</c> lock — the caller owns it.
+        /// successfully, or the problem if validation failed (e.g. missing shared library); the
+        /// binary already installed is replaced only on success. Does NOT touch the <c>_isRunning</c>
+        /// lock — the caller owns it.
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "HTTP download + process validation")]
-        private async Task<string?> DownloadAndValidateVariantAsync(string variant, CancellationToken cancellationToken)
+        private async Task<BinaryProblem?> DownloadAndValidateVariantAsync(string variant, CancellationToken cancellationToken)
         {
             Directory.CreateDirectory(WhisperDirectory);
 
@@ -770,70 +780,80 @@ namespace WhisperSubs.Setup
             var totalBytes = response.Content.Headers.ContentLength ?? -1;
             var tempPath = BinaryPath + ".downloading";
 
-            await using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920))
+            try
             {
-                var buffer = new byte[81920];
-                long downloaded = 0;
-                int bytesRead;
-
-                while ((bytesRead = await stream.ReadAsync(buffer, cancellationToken)) > 0)
+                await using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920))
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
-                    downloaded += bytesRead;
+                    var buffer = new byte[81920];
+                    long downloaded = 0;
+                    int bytesRead;
 
-                    if (totalBytes > 0)
+                    while ((bytesRead = await stream.ReadAsync(buffer, cancellationToken)) > 0)
                     {
-                        var pct = (double)downloaded / totalBytes * 100;
-                        var dlMB = downloaded / (1024.0 * 1024.0);
-                        var totMB = totalBytes / (1024.0 * 1024.0);
-                        lock (_lock)
+                        await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                        downloaded += bytesRead;
+
+                        if (totalBytes > 0)
                         {
-                            _progress = pct;
-                            _progressMessage = $"Downloading whisper-cli ({variant}): {dlMB:F1} / {totMB:F1} MB ({pct:F1}%)";
+                            var pct = (double)downloaded / totalBytes * 100;
+                            var dlMB = downloaded / (1024.0 * 1024.0);
+                            var totMB = totalBytes / (1024.0 * 1024.0);
+                            lock (_lock)
+                            {
+                                _progress = pct;
+                                _progressMessage = $"Downloading whisper-cli ({variant}): {dlMB:F1} / {totMB:F1} MB ({pct:F1}%)";
+                            }
                         }
+                    }
+
+                    await fileStream.FlushAsync(cancellationToken);
+
+                    // Reject truncated downloads
+                    if (totalBytes > 0 && downloaded != totalBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"Download incomplete: received {downloaded} of {totalBytes} bytes.");
                     }
                 }
 
-                await fileStream.FlushAsync(cancellationToken);
-
-                // Reject truncated downloads
-                if (totalBytes > 0 && downloaded != totalBytes)
+                // Make executable on Unix
+                if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    throw new InvalidOperationException(
-                        $"Download incomplete: received {downloaded} of {totalBytes} bytes.");
+                    using var chmod = System.Diagnostics.Process.Start("chmod", new[] { "+x", tempPath });
+                    chmod?.WaitForExit(5000);
                 }
+
+                // Compute and log SHA256 for audit
+                var sha256 = ComputeSha256(tempPath);
+                _logger.LogInformation("Binary {Variant} SHA256: {Hash}", variant, sha256);
+
+                // Validate the binary can actually run (catches missing shared libraries) before it replaces
+                // the installed one, so a download that fails leaves a working binary in place.
+                var problem = ValidateBinary(tempPath, variant);
+                if (problem != null) return problem;
+
+                File.Move(tempPath, BinaryPath, overwrite: true);
+
+                // The cached launch verdict belongs to the file that was just replaced. Drop it so the next
+                // status poll re-probes THIS binary instead of reporting the old one's failure. (Issue #185.)
+                LocalBinaryHealth.Instance.Invalidate();
+                return null;
             }
-
-            if (File.Exists(BinaryPath)) File.Delete(BinaryPath);
-            File.Move(tempPath, BinaryPath);
-
-            // Make executable on Unix
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            finally
             {
-                using var chmod = System.Diagnostics.Process.Start("chmod", new[] { "+x", BinaryPath });
-                chmod?.WaitForExit(5000);
+                // Left behind by a broken download, a rejected build, or a file Windows keeps locked while it runs.
+                try { File.Delete(tempPath); } catch (Exception ex) { _logger.LogDebug(ex, "Could not delete {Path}", tempPath); }
             }
-
-            // Compute and log SHA256 for audit
-            var sha256 = ComputeSha256(BinaryPath);
-            _logger.LogInformation("Binary {Variant} SHA256: {Hash}", variant, sha256);
-
-            // The cached launch verdict belongs to the file that was just replaced. Drop it so the next
-            // status poll re-probes THIS binary instead of reporting the old one's failure. (Issue #185.)
-            LocalBinaryHealth.Instance.Invalidate();
-
-            // Validate the binary can actually run (catches missing shared libraries)
-            return ValidateBinary(BinaryPath, variant);
         }
 
         /// <summary>
         /// Probes the downloaded binary to check it can actually launch.
-        /// Returns null on success, or a user-friendly error message on failure
+        /// Returns null on success, or what is wrong on failure
         /// (e.g. missing shared libraries like libvulkan.so.1).
         /// </summary>
         [ExcludeFromCodeCoverage(Justification = "Spawns binary process for validation")]
-        private string? ValidateBinary(string binaryPath, string variant)
+        internal BinaryProblem? ValidateBinary(string binaryPath, string variant)
         {
             // AVX2 gate: `--help` exits before any AVX2 instruction executes, so an AVX2-compiled
             // binary on a non-AVX2 CPU would *pass* the probe and only crash later during real
@@ -844,8 +864,7 @@ namespace WhisperSubs.Setup
                 && !DetectCpuHasAvx2())
             {
                 _logger.LogWarning("Variant '{Variant}' requires AVX2 but this CPU lacks it — will fall back", variant);
-                return "This CPU does not support AVX2 instructions, which this binary requires. "
-                     + "Falling back to the compatibility (noavx) build.";
+                return new BinaryProblem("This CPU does not support AVX2 instructions, which this build requires.");
             }
 
             try
@@ -888,7 +907,7 @@ namespace WhisperSubs.Setup
                     var suggestion = isCpu
                         ? $"Install it in your container ({installHint})."
                         : $"Try the CPU variant, or install the library in your container ({installHint}).";
-                    return $"Missing {lib}. {suggestion}";
+                    return new BinaryProblem($"Missing {lib}.", suggestion, lib);
                 }
 
                 // 128+N = killed by signal N. 132 = SIGILL (illegal instruction) — the binary used
@@ -896,17 +915,17 @@ namespace WhisperSubs.Setup
                 // Treat these as a validation failure so the fallback chain steps to a safer build.
                 if (process.ExitCode == 132 || process.ExitCode == 134 || process.ExitCode == 135)
                 {
-                    return "The binary crashed on launch (illegal instruction) — this CPU likely "
-                         + "lacks an instruction set (e.g. AVX) the build requires. "
-                         + "Falling back to the compatibility (noavx) build.";
+                    return new BinaryProblem("The binary crashed on launch (illegal instruction). This CPU likely "
+                         + "lacks an instruction set (e.g. AVX) the build requires.");
                 }
 
                 return null; // Any other exit code is fine (--help may return non-zero on some builds)
             }
             catch (Exception ex)
             {
-                _logger.LogDebug("Binary validation probe failed: {Error}", ex.Message);
-                return null; // Can't probe — don't block the download
+                // It never ran, so it must not replace a build that does.
+                _logger.LogWarning(ex, "The downloaded whisper-cli could not be started");
+                return new BinaryProblem($"The binary could not be started: {ex.Message}");
             }
         }
 
@@ -999,8 +1018,8 @@ namespace WhisperSubs.Setup
                 // A missing CUDA userspace library is not an apt-install away inside the container: it is
                 // bind-mounted by the NVIDIA container runtime, so name that instead of the toolkit hint.
                 var fix = lib.StartsWith("libcuda", StringComparison.OrdinalIgnoreCase)
-                    ? "start the container with the NVIDIA runtime, or re-download the CPU variant on this page"
-                    : $"install the library in the container ({GetInstallHint(lib)}), or re-download the CPU variant on this page";
+                    ? "start the container with the NVIDIA runtime, or re-download the CPU variant on the WhisperSubs settings page"
+                    : $"install the library in the container ({GetInstallHint(lib)}), or re-download the CPU variant on the WhisperSubs settings page";
                 return $"The installed whisper-cli cannot start: missing {lib}. "
                      + $"Every local transcription will fail until this is fixed — {fix}.";
             }
@@ -1009,7 +1028,7 @@ namespace WhisperSubs.Setup
             {
                 return $"The installed whisper-cli crashes on launch (exit {exitCode}, illegal instruction). "
                      + "This CPU lacks an instruction set the build requires — re-download the "
-                     + "\"CPU (Compatibility)\" / noavx variant on this page.";
+                     + "\"CPU (Compatibility)\" / noavx variant on the WhisperSubs settings page.";
             }
 
             return null;
@@ -1185,6 +1204,12 @@ namespace WhisperSubs.Setup
         public string? BinaryLaunchError { get; set; }
 
         public string InstalledVariant { get; set; } = "";
+
+        /// <summary>Display name of the installed build, empty when the binary in use is not the plugin's download.</summary>
+        public string InstalledVariantName { get; set; } = "";
+
+        /// <summary>Why another build than the chosen one is installed, empty when no fallback happened.</summary>
+        public string FallbackNote { get; set; } = "";
 
         /// <summary>The plugin release the installed binary was downloaded from, empty when unknown.</summary>
         public string InstalledBinaryVersion { get; set; } = "";

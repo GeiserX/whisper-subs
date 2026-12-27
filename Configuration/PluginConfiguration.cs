@@ -18,6 +18,12 @@ namespace WhisperSubs.Configuration
         public string WhisperBinaryVariant { get; set; } = "";
 
         /// <summary>
+        /// Set when the last whisper-cli download fell back to another build: which build was chosen, why
+        /// it did not work here, and what was installed instead. Empty after a download without a fallback.
+        /// </summary>
+        public string WhisperBinaryFallbackNote { get; set; } = "";
+
+        /// <summary>
         /// The plugin version whose release the installed whisper-cli was downloaded from. The download
         /// URL is version-pinned, so a binary keeps whatever the release that fetched it contained: the
         /// setup check only looks for a file on disk and would never notice a later release replacing a
@@ -525,6 +531,12 @@ namespace WhisperSubs.Configuration
         /// </summary>
         public string VocalSeparationBinaryVariant { get; set; } = "";
 
+        /// <summary>
+        /// Set when the last bs_roformer-cli download fell back to another build: which build was chosen, why
+        /// it did not work here, and what was installed instead. Empty after a download without a fallback.
+        /// </summary>
+        public string VocalSeparationBinaryFallbackNote { get; set; } = "";
+
         /// <summary>Filesystem path to the downloaded GGUF vocal-separation model. Auto-set after download.</summary>
         public string VocalSeparationModelPath { get; set; } = "";
 
@@ -562,6 +574,12 @@ namespace WhisperSubs.Configuration
 
         /// <summary>The CrispASR variant that was installed (e.g. "cpu", "vulkan"), re-offered on the setup page.</summary>
         public string CrispAsrBinaryVariant { get; set; } = "";
+
+        /// <summary>
+        /// Set when the last crispasr download fell back to another build: which build was chosen, why
+        /// it did not work here, and what was installed instead. Empty after a download without a fallback.
+        /// </summary>
+        public string CrispAsrBinaryFallbackNote { get; set; } = "";
 
         /// <summary>The pinned upstream CrispASR tag the installed binary came from.</summary>
         public string CrispAsrBinaryVersion { get; set; } = "";

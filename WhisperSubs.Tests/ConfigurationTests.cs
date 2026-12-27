@@ -161,6 +161,7 @@ public class ConfigurationTests
             CrispAsrBinaryPath = "/custom/crispasr",
             CrispAsrBinaryVariant = "vulkan",
             CrispAsrBinaryVersion = "v0.8.35",
+            CrispAsrBinaryFallbackNote = "You chose A. B was installed instead.",
             CanaryModelPath = "/custom/canary.gguf",
             CrispAsrThreadCount = 8,
         };
@@ -171,6 +172,7 @@ public class ConfigurationTests
         Assert.Equal("/custom/crispasr", copy.CrispAsrBinaryPath);
         Assert.Equal("vulkan", copy.CrispAsrBinaryVariant);
         Assert.Equal("v0.8.35", copy.CrispAsrBinaryVersion);
+        Assert.Equal(original.CrispAsrBinaryFallbackNote, copy.CrispAsrBinaryFallbackNote);
         Assert.Equal("/custom/canary.gguf", copy.CanaryModelPath);
         Assert.Equal(8, copy.CrispAsrThreadCount);
     }

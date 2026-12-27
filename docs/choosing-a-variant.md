@@ -184,6 +184,8 @@ You usually do not need this page. The plugin already:
 - **Recommends a variant.** NVIDIA GPU with CUDA libraries present gives `cuda12` or `cuda12-noavx`; an AMD GPU with the ROCm runtime gives `rocm`; a render device plus `libvulkan.so.1` gives `vulkan` or `vulkan-noavx`; otherwise `cpu` or `noavx`. The `-noavx` arm is chosen whenever AVX2 is absent.
 - **Refuses an impossible download.** Asking for an AVX2 build on a CPU without AVX2 is rejected before the binary is even probed, because a `--help` check would pass and only crash later during real transcription.
 - **Falls back automatically.** After downloading, it launches the binary to check it starts. On failure it walks a fallback chain: `cuda12` and `vulkan` fall back to `cpu`, then `cpu` to `noavx`; `cuda12-noavx`, `vulkan-noavx` and `rocm` fall back straight to `noavx`. A crash on launch (132, 134, 135) or a missing shared library triggers the walk.
+- **Tells you when it did.** The binary panel names the installed build. If it is not the one you chose, a note says which build you chose, why it did not work here and what was installed instead. The note stays after a restart. The next download that needs no fallback clears it.
+- **Keeps a working binary.** A new download replaces the installed binary only after it passes the check. If no build passes, nothing changes.
 - **Remembers what you installed.** The chosen variant is stored in the config, so revisiting the Setup page will not silently swap you back to a GPU-recommended build that crashes.
 
 !!! tip "When not to intervene"
