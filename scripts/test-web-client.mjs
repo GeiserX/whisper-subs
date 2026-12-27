@@ -316,7 +316,7 @@ Object.assign(tests, {
     assert.deepEqual(page.lines(), [`Subtitles: Made at ${at}.`], 'nothing to reload: the page was opened after it');
     page.jobs = [job({ nothingNew: 1 }, { endedAt: today.toISOString() })];
     await page.press();
-    assert.deepEqual(page.lines(), [`Subtitles: Checked at ${at}, and nothing new was needed.`]);
+    assert.deepEqual(page.lines(), [`Subtitles: Checked at ${at}. There was nothing new to make.`]);
   },
 
   async 'an admin reads why a job failed, waits or is tried again'() {
@@ -346,6 +346,16 @@ Object.assign(tests, {
     await page.openItem();
     page.failJobs = true;
     await page.press();
+    page.failJobs = false;
+    page.jobs = [job({ running: 1 })];
+    await page.tick(15000);
+    assert.deepEqual(page.lines(), ['Subtitles: Being made now.']);
+  },
+
+  async 'a failed first lookup is asked again'() {
+    const page = await signedInPage('admin', true);
+    page.failJobs = true;
+    await page.openItem();
     page.failJobs = false;
     page.jobs = [job({ running: 1 })];
     await page.tick(15000);

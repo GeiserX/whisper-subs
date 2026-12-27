@@ -305,7 +305,7 @@
         var why = job.reason ? ' ' + job.reason : '';
         if (!single) {
             var parts = [[job.running, 'being made now'], [job.waiting, 'waiting'], [job.made, 'made'],
-                [job.nothingNew, 'needed nothing new'], [job.failed, 'failed']]
+                [job.nothingNew, 'with nothing new to make'], [job.failed, 'failed']]
                 .filter(function (p) { return p[0] > 0; })
                 .map(function (p) { return p[0] + ' ' + p[1]; });
             return { text: parts.join(', ') + '.' + why, busy: busy, percent: 0 };
@@ -317,7 +317,7 @@
         var at = clock(job.endedAt);
         if (job.failed) return { text: 'Failed at ' + at + '.' + why, busy: false };
         if (job.made) return { text: 'Made at ' + at + '.', busy: false, reload: ' Reload this page to choose it in the list.' };
-        return { text: 'Checked at ' + at + ', and nothing new was needed.', busy: false };
+        return { text: 'Checked at ' + at + '. There was nothing new to make.', busy: false };
     }
 
     // The same for a viewer's own request. Branches on the server's state names only.
@@ -394,7 +394,7 @@
                 if (mine !== asked || ApiClient.getCurrentUserId() !== user) return; // a newer answer is on its way
                 var status = found[0], names = {};
                 if (!status) { // the lookup failed, which says nothing
-                    if (busy) later(15000);
+                    later(15000);
                     return;
                 }
                 found[1].forEach(function (t) { names[t.code] = t.name; });

@@ -857,6 +857,9 @@ namespace WhisperSubs.Controller
                     RemoveLegacyResumeSource(existingSrtPath, srtPath);
                 }
 
+                // A cancelled whisper-cli can return what it had. That is saved above for the next try to resume.
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (moreRemains)
                 {
                     _logger.LogInformation(
