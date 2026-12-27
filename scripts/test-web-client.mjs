@@ -86,7 +86,7 @@ function loadPage() {
           if (page.refusal) throw { status: 409, json: async () => ({ error: page.refusal }) };
           return { queued: 1 };
         }
-        if (url.endsWith('/Request')) return { state: 'Pending' };
+        if (url.endsWith('/Request')) return { state: 'Pending', itemCount: 2 };
         return null;
       },
     };
@@ -235,6 +235,7 @@ Object.assign(tests, {
     page.button().listeners.click({ preventDefault() {} });
     await page.tick();
     await page.tick();
+    assert.equal(page.toasts.at(-1), 'WhisperSubs: Requested 2 titles — pending admin approval');
     assert.equal(page.button().label.textContent, 'Requested');
     assert.equal(page.button().disabled, true);
   },

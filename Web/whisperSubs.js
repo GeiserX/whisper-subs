@@ -270,8 +270,11 @@
     // contain markup.
     function userRequestResultText(data) {
         var state = data && data.state;
-        if (state === 'Queued') return 'WhisperSubs: Requested — added to the queue';
-        if (state === 'Pending') return 'WhisperSubs: Requested — pending admin approval';
+        // A show or season says how many titles it covers, so nobody asks for each episode as well.
+        var count = data && Number(data.itemCount);
+        var what = 'WhisperSubs: Requested' + (count > 1 ? ' ' + count + ' titles' : '');
+        if (state === 'Queued') return what + ' — added to the queue';
+        if (state === 'Pending') return what + ' — pending admin approval';
         return 'WhisperSubs: Subtitle request submitted';
     }
 
