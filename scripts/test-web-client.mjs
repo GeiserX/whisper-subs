@@ -14,10 +14,10 @@ const source = readFileSync(new URL('../Web/whisperSubs.js', import.meta.url), '
 /** Enough of an element for the script to build its button on: children are found by class name. */
 function element() {
   const el = {
-    className: '', textContent: '', style: {}, children: [], listeners: {},
+    className: '', textContent: '', style: {}, children: [], listeners: {}, isConnected: true,
     setAttribute() {},
     addEventListener(type, fn) { el.listeners[type] = fn; },
-    appendChild(child) { child.parentNode = el; el.children.push(child); },
+    appendChild(child) { child.parentNode?.children.splice(child.parentNode.children.indexOf(child), 1); child.parentNode = el; el.children.push(child); },
     insertAdjacentElement(where, other) { (where === 'afterbegin' ? el : el.parentNode).appendChild(other); },
     querySelector(selector) {
       if (selector === '.detailButton-icon-text') return (el.label ??= element());
@@ -29,12 +29,12 @@ function element() {
 
 /** Loads the script into a page with no body, no ApiClient and nobody signed in. */
 function loadPage() {
-  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), content: element(), itemType: 'Movie', adminAnswer: null, user: null, failCapabilities: false };
+  const page = { timers: [], observed: [], requests: [], toasts: [], row: element(), content: element(), itemType: 'Movie', adminAnswer: null, requestStatus: null, user: null, failCapabilities: false };
   const observers = [];
   const window = {
     innerWidth: 1920,
     location: { hash: '#/details?id=item1' },
-    addEventListener() {},
+    addEventListener(type, fn) { if (type === 'resize') page.resized = fn; },
   };
   const document = {
     body: null,
@@ -48,7 +48,7 @@ function loadPage() {
   const context = createContext({
     window, document, URLSearchParams,
     console: { log() {}, debug() {} },
-    setTimeout: fn => page.timers.push(fn),
+    setTimeout: (fn, delay) => page.timers.push({ fn, delay }),
     clearTimeout: id => { page.timers[id - 1] = null; },
     MutationObserver: class {
       constructor(callback) { this.callback = callback; }
@@ -61,11 +61,10 @@ function loadPage() {
     },
   });
 
-  /** Runs every timer that is due, and lets the promises they start settle. */
-  page.tick = async () => {
-    const due = page.timers.slice();
-    page.timers.fill(null);
-    for (const fn of due) fn?.();
+  /** Runs every timer due within ms, and lets the promises they start settle. */
+  page.tick = async (ms = 500) => {
+    const due = page.timers.map((t, i) => t && t.delay <= ms ? i : -1).filter(i => i >= 0);
+    for (const i of due) { const { fn } = page.timers[i]; page.timers[i] = null; fn(); }
     for (let i = 0; i < 20; i++) await null;
   };
   page.addBody = () => { document.body = element(); };
@@ -87,6 +86,7 @@ function loadPage() {
           return { queued: 1 };
         }
         if (url.endsWith('/Request')) return { state: 'Pending', itemCount: 2 };
+        if (url.endsWith('/RequestStatus')) return page.requestStatus;
         return null;
       },
     };
@@ -101,6 +101,7 @@ function loadPage() {
     for (const o of observers) o.callback([]);
     await page.tick();
   };
+  page.resize = width => { window.innerWidth = width; page.resized(); };
   page.button = () => page.row.querySelector('.btnWhisperSubsDetail');
   page.list = () => page.row.querySelector('.btnWhisperSubsTranslate') ?? page.content.querySelector('.btnWhisperSubsTranslate');
 
@@ -184,6 +185,9 @@ const tests = {
       assert.equal(!!page.row.querySelector('.btnWhisperSubsTranslate'), listInRow, `${width} px`);
       assert.ok(page.list(), `no list at ${width} px`);
       assert.ok(page.content.querySelector('.whisperSubsTranslateStatus'), `no message area at ${width} px`);
+      page.resize(1920 + 768 - width);
+      assert.equal(!!page.row.querySelector('.btnWhisperSubsTranslate'), !listInRow, `resized from ${width} px`);
+      assert.ok(page.list(), `list lost on resize from ${width} px`);
     }
   },
 
@@ -204,7 +208,7 @@ const tests = {
     await page.openItem();
     page.button().listeners.click({ preventDefault() {} });
     await page.tick();
-    assert.equal(page.toasts.at(-1), 'WhisperSubs: Queued 1 item(s) for subtitle generation');
+    assert.deepEqual(page.toasts, ['WhisperSubs: Queued 1 item(s) for subtitle generation'], 'one message per press');
   },
 };
 
@@ -226,7 +230,7 @@ Object.assign(tests, {
     await page.openItem();
     page.button().listeners.click({ preventDefault() {} });
     await page.tick();
-    assert.equal(page.toasts.at(-1).message, 'WhisperSubs: Nothing is set up');
+    assert.deepEqual(page.toasts.map(t => t.message), ['WhisperSubs: Nothing is set up']);
   },
 
   async 'a request shows on the button at once and cannot be sent twice'() {
@@ -234,10 +238,24 @@ Object.assign(tests, {
     await page.openItem();
     page.button().listeners.click({ preventDefault() {} });
     await page.tick();
-    await page.tick();
+    await page.tick(3000);
     assert.equal(page.toasts.at(-1), 'WhisperSubs: Requested 2 titles — pending admin approval');
     assert.equal(page.button().label.textContent, 'Awaiting approval');
     assert.equal(page.button().disabled, true);
+  },
+
+  async 'a declined request frees the button, a failed lookup does not'() {
+    const page = await signedInPage('viewer', false);
+    page.requestStatus = { enabled: true, state: 'Pending' };
+    await page.openItem();
+    assert.equal(page.button().label.textContent, 'Awaiting approval');
+    page.requestStatus = null;
+    await page.tick(15000);
+    assert.equal(page.button().disabled, true, 'a failed lookup freed the button');
+    page.requestStatus = { enabled: true, state: null };
+    await page.tick(15000);
+    assert.equal(page.button().label.textContent, 'Request Subs');
+    assert.equal(page.button().disabled, false);
   },
 });
 

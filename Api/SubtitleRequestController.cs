@@ -173,7 +173,10 @@ namespace WhisperSubs.Api
                 return Conflict(new { error = TranslationRoute.ViewerEngineMissing });
             }
 
+            // A repeat of a request that is still active falls through, so TryCreate acknowledges it.
             if (translateTarget == null
+                && !SubtitleRequestStore.Instance.GetByUser(user.Id.ToString("N")).Any(r =>
+                    r.ItemId == guid.ToString("N") && r.Target == null && RequestPolicy.IsActive(r.State))
                 && WorkerPlan.NothingCanTranscribe(config, SubtitleProviderFactory.ProbeLocalEngines(config).HasEngine))
             {
                 _logger.LogInformation("[Request] Refused {Item}: {Reason}", item.Name, WorkerPlan.NothingTranscribes);

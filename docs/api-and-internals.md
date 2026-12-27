@@ -25,7 +25,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 | GET | `Libraries/{libraryId}/Items` | A page of media items: id, name, type, path, and whether Jellyfin already sees subtitles. Query: `startIndex` (0), `limit` (50), `searchTerm`. |
 | GET | `Items/{itemId}/AudioLanguages` | The ISO 639-1 codes tagged on the file's audio streams, read with FFprobe. |
 | GET | `Items/{itemId}/Status` | Whether a plugin-generated full or forced subtitle exists for the item, plus the path. Query: `language`, defaulting to the configured one. `auto` checks any language. |
-| POST | `Items/{itemId}/Generate` | 202. Queues one item at the admin tier, forced, so it regenerates even when a usable subtitle already exists. Query: `language`. |
+| POST | `Items/{itemId}/Generate` | 202. Queues one item at the admin tier, forced, so it regenerates even when a usable subtitle already exists. 409 with the reason when no engine and no worker is set up. Query: `language`. |
 | POST | `Items/{itemId}/GenerateAll` | 202. Expands a series, season or album to its media items and queues each one. Unlike `Generate` this does not force, so it fills gaps rather than redoing work. 409 with the reason when no engine and no worker is set up. Query: `language`. |
 | POST | `Items/{itemId}/Translate` | 202. Queues a translation into one language for a movie, episode, other video, series or season, one job per video. A single video is forced, a series or season is not; an existing translated file is kept either way. 400 for a target other than `en` or the 24 Canary codes, for another item type, or when the item has no video under it, such as an empty season; 404 for an unknown item; 409 with the reason when no engine can make the target. Query: `target`. |
 

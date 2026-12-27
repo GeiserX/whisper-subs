@@ -241,13 +241,19 @@
             if (content) {
                 content.insertAdjacentElement('afterbegin', status);
             }
-            if (content && window.innerWidth < 1000) {
-                select.style.display = 'block';
-                select.style.margin = '0 0 1em';
-                content.insertAdjacentElement('afterbegin', select);
-            } else {
-                anchor.insertAdjacentElement('afterend', select);
+            function placeList() {
+                var home = content && window.innerWidth < 1000 ? content : anchor.parentNode;
+                if (select.parentNode === home) return;
+                select.style.display = home === content ? 'block' : '';
+                select.style.margin = home === content ? '0 0 1em' : '';
+                if (home === content) content.insertAdjacentElement('afterbegin', select);
+                else anchor.insertAdjacentElement('afterend', select);
             }
+            placeList();
+            window.addEventListener('resize', function onResize() {
+                if (select.isConnected) placeList();
+                else window.removeEventListener('resize', onResize); // Jellyfin has dropped this page
+            });
             if (!content) {
                 select.insertAdjacentElement('afterend', status);
             }
@@ -286,10 +292,22 @@
         return 'WhisperSubs: Could not submit request';
     }
 
+    // Says that the server is still working on it, but only when the answer is slow: shown at once, it was
+    // still on screen next to the answer. Settles with the answer.
+    function announceIfSlow(message, answer) {
+        var timer = setTimeout(function () { showToast(message); }, 1000);
+        return answer.then(function (response) {
+            clearTimeout(timer);
+            return response;
+        }, function (xhr) {
+            clearTimeout(timer);
+            throw xhr;
+        });
+    }
+
     function runAction(mode, itemId) {
         if (mode === 'admin') {
-            showToast('WhisperSubs: Queuing...');
-            return generateSubtitles(itemId).then(function (response) {
+            return announceIfSlow('WhisperSubs: Queuing...', generateSubtitles(itemId)).then(function (response) {
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
                 var count = data && data.queued != null ? data.queued : (data && data.count) || 1;
                 showToast(count === 0 ? 'WhisperSubs: Already in the queue'
@@ -298,8 +316,7 @@
                 return adminErrorText(xhr, 'subtitles').then(showProblem);
             });
         }
-        showToast('WhisperSubs: Requesting...');
-        return requestSubtitles(itemId).then(function (response) {
+        return announceIfSlow('WhisperSubs: Requesting...', requestSubtitles(itemId)).then(function (response) {
             var data = typeof response === 'string' ? JSON.parse(response) : response;
             showToast(userRequestResultText(data));
             return data && data.state;
@@ -462,8 +479,24 @@
                 // Label via textContent (never innerHTML) so the injected payload stays static/safe.
                 btn.querySelector('.detailButton-icon-text').textContent = label;
 
-                // A viewer's button shows the state of their request, from the moment they make it.
+                // A viewer's button shows the state of their request, from the moment they make it. It is
+                // asked again while the page is open, so a declined or finished request frees the button.
+                var viewer = ApiClient.getCurrentUserId();
+                function watchRequest() {
+                    setTimeout(function () {
+                        if (!btn.isConnected || ApiClient.getCurrentUserId() !== viewer) return;
+                        if (btn.offsetParent === null) return watchRequest(); // a page Jellyfin keeps hidden
+                        getItemRequestStatus(itemId).then(function (st) {
+                            if (!st) return watchRequest(); // the lookup failed, which says nothing
+                            if (st.state) return showRequestState(st.state);
+                            btn.querySelector('.detailButton-icon-text').textContent = label;
+                            btn.title = 'Request subtitles';
+                            btn.disabled = false;
+                        });
+                    }, 15000);
+                }
                 function showRequestState(state) {
+                    watchRequest();
                     btn.querySelector('.detailButton-icon-text').textContent = (state === 'Pending') ? 'Awaiting approval' : 'Queued';
                     btn.title = (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
                     btn.disabled = true;
