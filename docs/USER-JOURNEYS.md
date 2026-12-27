@@ -2,7 +2,7 @@
 
 What happens when somebody uses WhisperSubs as a person would, starting from nothing. Each walk is one tester with a goal and no knowledge of the source code. A separate reviewer scores the walk from its record. The testers are AI agents, so this page says where a flow breaks. It does not say how it feels.
 
-Last run: 2026-12-27, version 4.18.1.0, Jellyfin 12.4. The item page was also checked by script on Jellyfin 10.11.11.
+Last run: 2026-12-27, a test build of 4.19.0.0, Jellyfin 12.4 and 10.11.11.
 
 ## Who and where
 
@@ -19,25 +19,27 @@ Last run: 2026-12-27, version 4.18.1.0, Jellyfin 12.4. The item page was also ch
 
 Outcomes: **done**; **done, minor** (reached, with a problem on the way); **with help** (reached, but the tester broke a rule of the test, for example by pressing something before reading the last picture, so the pass counts for less); **failed** (the goal was not met). "First result" is the time from the first page to the first useful answer.
 
-A journey that was walked again shows every outcome, oldest first. The second walk of the new admin used the published 4.18.1.0 from the public catalog, on an empty server.
+A journey that was walked again shows every outcome, oldest first. The second walk of the new admin used the published 4.18.1.0 from the public catalog, on an empty server. The last walks of the new admin, the admin in a hurry and the viewer on a phone used the 4.19.0.0 test build, before two last wording changes on the film page.
 
 | Journey | Device | Outcomes | First result |
 |---|---|---|---|
 | New admin: get WhisperSubs on my server | desktop | with help; done | 5 min 37 s (installed) |
-| New admin: make it ready with the smallest download | desktop | failed: the engine size is never shown; done, minor: the same gap, and the server was ready | |
-| New admin: subtitles for one film, and proof that they are there | desktop | failed: the subtitle was made, but not every part of the proof was seen; done, minor | 12 min 54 s (new subtitle, from an empty server) |
+| New admin: make it ready with the smallest download | desktop | failed: the engine size is never shown; done, minor: the same gap, and the server was ready; with help | |
+| New admin: subtitles for one film, and proof that they are there | desktop | failed: the subtitle was made, but not every part of the proof was seen; done, minor; done, minor | 12 min 54 s (new subtitle, from an empty server) |
+| New admin: ask again for the same film | desktop | done | |
 | Admin without an engine: subtitles for a film | desktop | done, minor; with help | 49 s |
 | Admin without an engine: French text for a film | desktop | with help; with help | |
 | Admin without an engine: what does the server still need? | desktop | with help; with help | |
-| Admin in a hurry: subtitles for an episode now | phone | with help; with help | 48 s; 42 s |
-| Admin in a hurry: is it ready? | phone | with help; done, minor | |
-| Admin in a hurry: ask again for the same episode | phone | failed; failed | |
+| Admin in a hurry: subtitles for an episode now | phone | with help; with help; done | 48 s; 42 s |
+| Admin in a hurry: is it ready? | phone | with help; done, minor; done | |
+| Admin in a hurry: ask again for the same episode | phone | failed; failed; done, minor | |
 | Admin: answer what viewers asked for | desktop | with help; with help | 1 min 23 s; 1 min 28 s |
 | Admin: English for one guest, Spanish for the other | desktop | with help | |
 | Admin: a whole season | desktop | with help | |
 | Viewer: subtitles for a film | desktop | done, minor; with help | 45 s; 43 s |
 | Viewer: what happened to my request? | desktop | failed; with help | |
-| Viewer: subtitles for a film | phone | done, minor; done, minor; done | 35 s; 33 s; 33 s |
+| Viewer: what happened to my request? | phone | done | |
+| Viewer: subtitles for a film | phone | done, minor; done, minor; done; done, minor | 35 s; 33 s; 33 s |
 | Viewer: subtitles for a whole show | phone | failed; failed; done, minor | |
 | Viewer: where are my subtitles? | phone | failed; failed; done, minor | |
 | Shared browser: admin asks, then signs out | desktop | with help | 1 min 2 s |
@@ -62,14 +64,20 @@ A second agent, who had not seen the scores, checked each finding against the pi
 | minor | "Requested" did not say that an admin still had to agree. The button now says "Awaiting approval", and it is free again after a decline. | [#260](https://github.com/GeiserX/whisper-subs/pull/260) |
 | minor | The message did not say how many titles a request for a show covers, or that existing subtitles are kept. | [#260](https://github.com/GeiserX/whisper-subs/pull/260) |
 
+### Fixed in 4.19.0.0
+
+| Severity | What people met | Pull request |
+|---|---|---|
+| major | Pressing "Subtitles" again gave the same message as the first time, and the film page showed no progress and no "done". A line under the buttons now says whether the job waits, runs, is done, had nothing new to make, or failed and why. | [#264](https://github.com/GeiserX/whisper-subs/pull/264) |
+| major | "CPU Only" turned into "CPU (Compatibility)" after the download, without a word. The page now says which build is installed and why. | [#263](https://github.com/GeiserX/whisper-subs/pull/263) |
+| minor | The button said "Queued" beside "Being made now", and the message said "queued" for titles that were already done. | [#265](https://github.com/GeiserX/whisper-subs/pull/265) |
+
 ### Open
 
-All of these are `NEEDS-FIX`. The ones for the maintainer add something new to a page.
+All of these are `NEEDS-FIX`. The ones for the maintainer add something new to a page, or change what a job promises.
 
 | Severity | What people met | Fixed when | Who |
 |---|---|---|---|
-| major | Pressing "Subtitles" again gives the same message as the first time. Nobody can tell what the second press did. The film page also shows no progress and no "done". | The film page shows the state of the last job: waiting, running, done, skipped or failed. | maintainer |
-| major | "CPU Only" turns into "CPU (Compatibility)" after the download, without a word. Nobody can tell which build is installed. | The page says which build it picked and why. | any contributor |
 | minor | The settings page never says "ready" or "not set up yet". It opens with "Connect an akou server", and making subtitles on the same server is folded away. | One line at the top says what works and what is missing. | maintainer |
 | minor | A viewer has no list of requests, and "Awaiting approval" does not say who answers or how to cancel. | A viewer can see and cancel their own requests. | maintainer |
 | minor | Nothing tells the admin that a request waits. "User Requests" sits near the end of a long page. | A count of open requests shows at the top of the settings page. | maintainer |
@@ -80,6 +88,12 @@ All of these are `NEEDS-FIX`. The ones for the maintainer add something new to a
 | minor | French is set up under the heading "Translation to English". | It has its own heading. | any contributor |
 | minor | No engine size is shown before the download. One model shows as 78 MB and as 74.1 MB. After a download the model list jumps back to a 574 MB model. | Sizes are shown once, in one unit, and the choice stays. | any contributor |
 | minor | A green tick sits beside "Whisper" while the engine is not installed. | The tick means "installed". | any contributor |
+| minor | The film list on the settings page does not change when a job ends, so a finished film keeps its cross until the page is loaded again. It does not say which languages exist. | The list follows the job and names the languages. | any contributor |
+| minor | Download buttons that work and those that do not look the same, and the lists have no arrow. | Both can be told apart at a glance. | any contributor |
+| minor | A full green bar stays above the message that the engine does not start. | The bar goes away when the check fails. | any contributor |
+| minor | When one line of a forced subtitle fails, the rest is saved as finished. Another version of the same film can then copy it. Found in review, not in a walk. | The job records that a line is missing, and tries again. | maintainer |
+| cosmetic | Links on the settings page are dark on a dark page. | | any contributor |
+| cosmetic | In a desktop window as narrow as a phone, the button covers the film title. Phones are fine. | | any contributor |
 | cosmetic | "Downloaded successfully" and "Not installed" show together for a few seconds. | | any contributor |
 | cosmetic | An arrow without a function shows at the top right of the settings page. It comes from the lists further down. | | any contributor |
 | cosmetic | The language list is white on Jellyfin's dark theme. | | any contributor |
@@ -91,7 +105,8 @@ Jellyfin's own, not this plugin: a click on a poster plays the film, and a watch
 
 ## What held
 
-- The button and the list showed on 9 of 9 combinations of Jellyfin 12.4 and 10.11.11, admin and viewer, Chromium and Firefox, and desktop, narrow and phone width. One run on 10.11.11 first ended at Jellyfin's sign-in page, because Jellyfin itself answered with an error while two tests shared one server. All later repeats passed.
+- The button, the list and the progress line worked on 24 of 24 combinations of Jellyfin 12.4 and 10.11.11, admin and viewer, Chromium and Firefox, and desktop, narrow and phone width.
+- A film in three versions, on Jellyfin 12.4 and 10.11.11: the 720p version took the hand-edited subtitle of the 1080p version, and the extended edition was transcribed on its own. No file was replaced.
 - Going from one film to the next, reloading, and changing the signed-in person in the same tab left the right controls each time.
 - A server restart lost no saved job, and a request whose job was gone closed by itself.
 - An episode that had used up its retries was not started again after a restart.
