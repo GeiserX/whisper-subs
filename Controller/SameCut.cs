@@ -1,29 +1,26 @@
 using System.Text.RegularExpressions;
 using MediaBrowser.Controller.Entities;
-using WhisperSubs.Providers;
 
 namespace WhisperSubs.Controller;
 
-// The output language identifies the file. AudioLanguage identifies the track it came from.
-internal readonly record struct SameCut(string Template, string Label, string Language, string Type, string AudioLanguage)
+internal sealed record SameCut(string Template, string Label, string Language, string Type, string AudioLanguage)
 {
-    internal static bool CanReuse(BaseItem item, bool enabled, bool force)
-        => enabled && !force && item is Video v && (v.OwnerId != Guid.Empty || !string.IsNullOrEmpty(v.PrimaryVersionId)
-            || v.LocalAlternateVersions.Length != 0 || v.LinkedAlternateVersions.Length != 0);
-
-    // Keep unknown words, including non-Latin edition names. Strip a release group only
-    // immediately after an encode token. Preserve explicit editions, parts and 3D tags.
+    // Preserve unknown words and release suffixes. Short tags can be part of the title.
     private static readonly Regex Encode = new(
         @"(?<keep>[\[{]edition[-:=][^\]}]+[\]}]|(?:cd|disc|disk|part|pt)[ ._-]*\d+)|" +
-        @"(?<![\p{L}\p{M}\d])(?:480p|576p|720p|1080[pi]|2160p|4320p|4k|8k|uhd|fhd|[xh][ .-]?26[45]|hevc|avc|av1|vp9|" +
-        @"(?:8|10|12)[ .-]?bit|hdr(?:10\+?)?|hlg|dolby[ .-]?vision|dovi|dv|sdr|blu[ .-]?ray|b[dr]rip|web[ .-]?(?:dl|rip)|remux|" +
-        @"(?:aac|e?ac3|ddp?|truehd|dts(?:[ .-]?hd(?:[ .-]?ma)?)?|flac|atmos|mp3)(?:[ .-]?[257]\.[01])?|[257]\.[01](?:ch)?|mkv|mp4|avi)" +
-        @"(?![\p{L}\p{M}\d])(?:-(?!(?:cd|disc|disk|part|pt)\d|[hf]?(?:sbs|tab|ou)|imax)(?-i:[A-Z][A-Z0-9]{2,})$)?",
+        @"(?<![\p{L}\p{M}\d])(?:480p|576p|720p|1080[pi]|2160p|4320p|[xh][ .-]?26[45]|(?:8|10|12)[ .-]?bit|" +
+        @"(?:aac|e?ac3|ddp?|truehd|dts(?:[ .-]?hd(?:[ .-]?ma)?)?|flac|mp3)[ .-]?[257]\.[01](?:ch)?|[257]\.[01]ch|" +
+        @"(?<tag>4k|8k|uhd|fhd|hevc|avc|av1|vp9|hdr(?:10\+?)?|hlg|dolby[ .-]?vision|dovi|dv|sdr|blu[ .-]?ray|b[dr]rip|" +
+        @"web[ .-]?(?:dl|rip)|remux|aac|e?ac3|ddp?|truehd|dts(?:[ .-]?hd(?:[ .-]?ma)?)?|flac|atmos|mp3|mkv|mp4|avi))(?![\p{L}\p{M}\d])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string StripEncode(string name)
     {
-        var kept = Encode.Replace(name.Normalize(), m => m.Groups["keep"].Value);
+        var suffix = Regex.Match(name, @"(?<![\p{L}\d])(?:19|20)\d\d(?![\p{L}\d])| - ");
+        bool AfterTitle(int index) => (suffix.Success && suffix.Index < index)
+            || Regex.IsMatch(name[..index], @"\w.*[\[({][^\])}]*$");
+        var kept = Encode.Replace(name, m => m.Groups["keep"].Success
+            || (m.Groups["tag"].Success && !AfterTitle(m.Index)) ? m.Value : "");
         return Regex.Replace(kept, @"[\s._()\[\]{}-]+", " ").Trim().ToLowerInvariant();
     }
 
@@ -31,25 +28,33 @@ internal readonly record struct SameCut(string Template, string Label, string La
     {
         if (a.RunTimeTicks is not > 0 || b.RunTimeTicks is not > 0
             || Math.Abs(a.RunTimeTicks.Value - b.RunTimeTicks.Value) > 2 * TimeSpan.TicksPerSecond
-            || a.Video3DFormat != b.Video3DFormat || string.IsNullOrEmpty(a.Path) || string.IsNullOrEmpty(b.Path))
-            return false;
+            || a.Video3DFormat != b.Video3DFormat || string.IsNullOrEmpty(a.Path) || string.IsNullOrEmpty(b.Path)) return false;
 
-        var title = StripEncode(Path.GetFileNameWithoutExtension(a.Path));
-        var dir = Path.GetDirectoryName(a.Path);
-        var other = Path.GetDirectoryName(b.Path);
-        return title.Length > 0 && title == StripEncode(Path.GetFileNameWithoutExtension(b.Path))
-            && (dir == other || StripEncode(Path.GetFileName(dir) ?? "") == StripEncode(Path.GetFileName(other) ?? ""));
+        static bool Equal(string x, string y) => StripEncode(x) is { Length: > 0 } title
+            && !Regex.IsMatch(title, @"^\d{4}$") && title == StripEncode(y);
+        var dir = Path.GetDirectoryName(a.Path)!;
+        var other = Path.GetDirectoryName(b.Path)!;
+        return Equal(Path.GetFileNameWithoutExtension(a.Path), Path.GetFileNameWithoutExtension(b.Path))
+            && (dir == other || Path.GetDirectoryName(dir) == Path.GetDirectoryName(other)
+                && Equal(Path.GetFileName(dir), Path.GetFileName(other)));
     }
 
-    internal bool SameAudio(IEnumerable<string?> a, IEnumerable<string?> b)
+    internal static bool BelongsToSibling(string path, string sibling, string file)
+    {
+        var stem = Path.GetFileNameWithoutExtension(sibling) ?? "";
+        var name = Path.GetFileName(file);
+        return stem.Length > Path.GetFileNameWithoutExtension(path)?.Length && name.Length > stem.Length
+            && name.StartsWith(stem, StringComparison.OrdinalIgnoreCase) && "._- [(".Contains(name[stem.Length]);
+    }
+
+    internal int? AudioIndex(IEnumerable<string?> a, IEnumerable<string?> b)
     {
         var tracks = a.Select(SubtitleInventory.WhisperLanguageForAudioTag).ToArray();
-        if (tracks.Length == 0 || tracks.Contains(null) || !tracks.Contains(AudioLanguage)
-            || !tracks.SequenceEqual(b.Select(SubtitleInventory.WhisperLanguageForAudioTag))) return false;
-
-        // An English translation doesn't encode its source language. A different job
-        // could have selected any non-English track, so require an unambiguous source.
-        return Type != "translated" || Language != "en" || tracks.Distinct().Count() == 1;
+        var index = Array.IndexOf(tracks, AudioLanguage);
+        // English translations carry no source language in the filename.
+        return index >= 0 && index == Array.LastIndexOf(tracks, AudioLanguage) && !tracks.Contains(null)
+            && (Type != "translated" || Language != "en" || tracks.Length == 1)
+            && tracks.SequenceEqual(b.Select(SubtitleInventory.WhisperLanguageForAudioTag)) ? index : null;
     }
 
     internal string Target(string mediaPath)
@@ -64,41 +69,18 @@ internal readonly record struct SameCut(string Template, string Label, string La
                 yield return SubtitleManager.RebaseFilename(candidate, directory);
     }
 
-    // A glob for Film.*.srt also finds Film.720p.en.generated.srt. Never resume
-    // (and later delete) another version's file as if it were our legacy output.
-    internal static bool OwnFile(string mediaPath, string fileName, string template, string label)
+    internal bool Usable(double end, long durationTicks)
     {
-        foreach (var lang in fileName.Split('.', '-', '_', ' '))
-        {
-            if (lang != "auto" && !WhisperLanguages.Accepts(lang)) continue;
-            if (Path.GetFileName(Path.ChangeExtension(mediaPath, $".{lang}.forced.noforeignlang")) == fileName) return true;
-            foreach (var type in new[] { "", "forced", "translated" })
-            {
-                var pass = new SameCut(template, label, lang, type, lang);
-                if (pass.Paths(mediaPath, [""]).Contains(fileName, StringComparer.OrdinalIgnoreCase)) return true;
-            }
-        }
-        return false;
-    }
-
-    internal bool Usable(string content, long durationTicks)
-    {
-        var end = WhisperProvider.ParseLastSrtTimestamp(content);
-        // Full files resume. Forced and Canary files are saved only at the end.
-        // Whisper can return a partial English translation on cancellation and cannot resume it.
         var duration = TimeSpan.FromTicks(durationTicks).TotalSeconds;
-        return end > 0 && (Type != "translated" || Language != "en"
-            || end >= duration - Math.Min(30, duration * 0.05));
+        return end > 0 && (Type != "translated" || Language != "en" || end >= duration - Math.Min(30, duration * 0.05));
     }
 
-    internal static async Task<bool> PublishAsync(string content, string target, CancellationToken token, Action? beforeMove = null)
+    internal static async Task<bool> PublishAsync(string content, string target, CancellationToken token)
     {
-        if (File.Exists(target)) return false;
         var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await File.WriteAllTextAsync(temp, content, token);
-            beforeMove?.Invoke();
             File.Move(temp, target, overwrite: false);
             return true;
         }

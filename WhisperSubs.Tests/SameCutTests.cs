@@ -3,6 +3,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using WhisperSubs.Providers;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Dto;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using WhisperSubs.Configuration;
@@ -24,12 +25,19 @@ public class SameCutTests : IDisposable
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("samecut-");
     private readonly Mock<ILibraryManager> _library = new();
     private readonly ILibraryManager _original = BaseItem.LibraryManager;
-    private readonly SubtitleManager _manager;
+    private readonly TestManager _manager;
+
+    private sealed class TestManager(ILibraryManager library) : SubtitleManager(library, NullLogger<SubtitleManager>.Instance)
+    {
+        public Func<string, int, double?> Start = (_, _) => 0;
+        internal override Task<double?> ProbeAudioStartAsync(string path, int index, CancellationToken token)
+            => Task.FromResult(Start(path, index));
+    }
 
     public SameCutTests()
     {
         BaseItem.LibraryManager = _library.Object;
-        _manager = new SubtitleManager(_library.Object, NullLogger<SubtitleManager>.Instance);
+        _manager = new TestManager(_library.Object);
     }
 
     public void Dispose()
@@ -38,20 +46,53 @@ public class SameCutTests : IDisposable
         _dir.Delete(true);
     }
 
-    private static Video Film(string path = "Film.mkv") => new()
+    private static TestVideo Film(string path = "Film.mkv") => new()
         { Id = Guid.NewGuid(), Path = path, RunTimeTicks = Duration, ForcedSortName = "Film" };
 
     [Theory]
     [InlineData("Film (2020) - 1080p.mkv", "Film (2020) - 2160p HDR.mp4")]
-    [InlineData("Film (2020) - 1080p.mkv", "film.2020.720p.x264-GRP.mp4")]
-    [InlineData("Film.4K.HDR10+.BluRay.Remux.TrueHD.7.1.Atmos.mkv", "Film - 720p WEB-DL H.264 AAC2.0.mp4")]
-    [InlineData("Film.1080p.DTS-HD.MA.5.1.HEVC.10bit.mkv", "Film.2160p.DV.H265.12-bit.mp4")]
+    [InlineData("Film [4K HDR].mkv", "Film [720p].mp4")]
+    [InlineData("Film (2010) - 5.1ch.mkv", "Film (2010) - AAC2.0.mp4")]
+    [InlineData("Film (2020) - 1080p.mkv", "film.2020.720p.x264.mp4")]
+    [InlineData("Film - 4K.HDR10+.BluRay.Remux.TrueHD.7.1.Atmos.mkv", "Film - 720p WEB-DL H.264 AAC2.0.mp4")]
+    [InlineData("Film - 1080p.DTS-HD.MA.5.1.HEVC.10bit.mkv", "Film - 2160p.DV.H265.12-bit.mp4")]
     [InlineData("Film (2020) 4K/Film - 4K.mkv", "Film.2020.720p/Film.720p.mp4")]
     [InlineData("Film - Part 1 4K.mkv", "film.part.1.1080p.mp4")]
     public void OnlyEncodeChanges(string a, string b)
         => Assert.True(SameCut.Matches(Film(a), Film(b)));
 
     [Theory]
+    [InlineData("Film.1080p-THEATRICAL", "Film.720p-UNRATED")]
+    [InlineData("Film.1080p-EXTENDED", "Film.720p-THEATRICAL")]
+    [InlineData("Film.1080p-UNRATED", "Film.720p-RATED")]
+    [InlineData("Film.1080p-UNCUT", "Film.720p-CENSORED")]
+    [InlineData("Film.1080p-RESTORED", "Film.720p-ORIGINAL")]
+    [InlineData("Film.1080p-INTERNATIONAL", "Film.720p-EUROPEAN")]
+    [InlineData("Film.1080p-DIRECTORS", "Film.720p-PRODUCERS")]
+    [InlineData("Film.1080p-FINAL", "Film.720p-ALTERNATE")]
+    [InlineData("Film.1080p-SPECIAL", "Film.720p-STANDARD")]
+    [InlineData("Film.1080p-REMASTERED", "Film.720p-RESTORED")]
+    [InlineData("Film.1080p-FANEDIT", "Film.720p-REDUX")]
+    [InlineData("Film.1080p-LIMITED", "Film.720p-UNLIMITED")]
+    [InlineData("Film.1080p-REMIX", "Film.720p-ORIGINAL")]
+    [InlineData("Film.1080p-REVISED", "Film.720p-ORIGINAL")]
+    [InlineData("Film.1080p-CENSORED", "Film.720p-UNCENSORED")]
+    [InlineData("Film.1080p-GERMAN", "Film.720p-FRENCH")]
+    [InlineData("Film.1080p-JAPANESE", "Film.720p-AMERICAN")]
+    [InlineData("Film (2020).2.0", "Film (2020)")]
+    [InlineData("Film - 5.1", "Film")]
+    [InlineData("4K (2020)", "HDR (2020)")]
+    [InlineData("The 4K Movie", "The Movie")]
+    [InlineData("The DV Movie", "The HDR Movie")]
+    [InlineData("The UHD Movie", "The FHD Movie")]
+    [InlineData("The AVI Movie", "The MP4 Movie")]
+    [InlineData("The HLG Movie", "The SDR Movie")]
+    [InlineData("2020.1080p", "2020.720p")]
+    [InlineData("1080p", "720p")]
+    [InlineData("Film {edition-Extended}/1080p/Film", "Film {edition-Theatrical}/720p/Film")]
+    [InlineData("Film {edition-Extended}/Film/Film", "Film {edition-Theatrical}/Film/Film")]
+    [InlineData("Film/1080p/Film", "Film/720p/Film")]
+    [InlineData("Film/1080p", "Film/720p")]
     [InlineData("Film.European.Version", "Film.US.Version")]
     [InlineData("Film.R-Rated", "Film.PG-13")]
     [InlineData("Film.DC", "Film")]
@@ -115,13 +156,24 @@ public class SameCutTests : IDisposable
     [Fact]
     public void OrderedAudioWithDuplicateTracks()
     {
-        Assert.True(Full.SameAudio(["eng", "spa", "en"], ["en", "es", "eng"]));
-        Assert.False(Full.SameAudio(["eng", "spa"], ["es", "en"]));
-        Assert.False(Full.SameAudio(["eng", "spa", "en"], ["en", "es"]));
+        Assert.NotNull(Full.AudioIndex(["eng", "spa", "es"], ["en", "es", "spa"]));
+        Assert.Null(Full.AudioIndex(["eng", "spa"], ["es", "en"]));
+        Assert.Null(Full.AudioIndex(["eng", "spa", "en"], ["en", "es"]));
+    }
+
+    [Theory]
+    [InlineData("", "en", "en")]
+    [InlineData("forced", "en", "en")]
+    [InlineData("translated", "en", "fr")]
+    [InlineData("translated", "it", "en")]
+    public void DuplicateSourceLanguageCannotIdentifyTrack(string type, string target, string audio)
+    {
+        var pass = Full with { Type = type, Language = target, AudioLanguage = audio };
+        Assert.Null(pass.AudioIndex([audio, audio], [audio, audio]));
     }
 
     [Fact]
-    public void EmptyAudioIsNotAMatch() => Assert.False(Full.SameAudio([], []));
+    public void EmptyAudioIsNotAMatch() => Assert.Null(Full.AudioIndex([], []));
 
     [Theory]
     [InlineData(null)]
@@ -131,26 +183,26 @@ public class SameCutTests : IDisposable
     [InlineData("zzz")]
     [InlineData("dc")]
     public void EvenOneUnknownTrackDisqualifiesBoth(string? unknown)
-        => Assert.False(Full.SameAudio(["en", unknown], ["en", unknown]));
+        => Assert.Null(Full.AudioIndex(["en", unknown], ["en", unknown]));
 
     [Fact]
     public void SelectedLanguageMustExistOnBoth()
-        => Assert.False(Full.SameAudio(["es", "fr"], ["es", "fr"]));
+        => Assert.Null(Full.AudioIndex(["es", "fr"], ["es", "fr"]));
 
     [Fact]
     public void EnglishTranslationCannotRevealWhichForeignTrackWasUsed()
     {
         var pass = Full with { Type = "translated", AudioLanguage = "es" };
-        Assert.False(pass.SameAudio(["es", "fr"], ["es", "fr"]));
-        Assert.True(pass.SameAudio(["spa"], ["es"]));
+        Assert.Null(pass.AudioIndex(["es", "fr"], ["es", "fr"]));
+        Assert.NotNull(pass.AudioIndex(["spa"], ["es"]));
     }
 
     [Fact]
     public void CanaryRequiresEnglishTrack()
     {
         var pass = Full with { Type = "translated", Language = "it" };
-        Assert.True(pass.SameAudio(["fr", "en"], ["fra", "eng"]));
-        Assert.False(pass.SameAudio(["fr"], ["fr"]));
+        Assert.Equal(1, pass.AudioIndex(["fr", "en"], ["fra", "eng"]));
+        Assert.Null(pass.AudioIndex(["fr"], ["fr"]));
     }
 
     [Theory]
@@ -184,31 +236,40 @@ public class SameCutTests : IDisposable
     public void OnlyEnglishTranslationRequiresACueNearTheEnd(string type, string language, bool earlyAllowed)
     {
         var pass = Full with { Type = type, Language = language };
-        Assert.Equal(earlyAllowed, pass.Usable(Early, Duration));
-        Assert.True(pass.Usable(Late, Duration));
-        Assert.False(pass.Usable("", Duration));
-        Assert.False(pass.Usable("  ", Duration));
-        Assert.False(pass.Usable("broken", Duration));
+        Assert.Equal(earlyAllowed, pass.Usable(WhisperProvider.ParseLastSrtTimestamp(Early), Duration));
+        Assert.True(pass.Usable(WhisperProvider.ParseLastSrtTimestamp(Late), Duration));
+        Assert.False(pass.Usable(WhisperProvider.ParseLastSrtTimestamp(""), Duration));
+        Assert.False(pass.Usable(WhisperProvider.ParseLastSrtTimestamp("  "), Duration));
+        Assert.False(pass.Usable(WhisperProvider.ParseLastSrtTimestamp("broken"), Duration));
     }
 
     [Fact]
-    public void NoOtherVersions() => Assert.False(SameCut.CanReuse(Film(), true, false));
+    public void NoOtherVersions()
+    {
+        var video = Film();
+        Assert.Empty(SubtitleManager.Siblings(video));
+        Assert.Equal(0, video.GroupReads);
+        _library.VerifyNoOtherCalls();
+    }
 
     [Fact]
     public void DefaultOnAndExplicitOptOut()
     {
-        var video = Film();
-        video.LocalAlternateVersions = ["Film.720p.mp4"];
-        Assert.True(SameCut.CanReuse(video, new PluginConfiguration().ShareSubtitlesAcrossSameCutVersions, false));
-        Assert.False(SameCut.CanReuse(video, false, false));
+        var (_, target) = Pair();
+        Assert.True(new PluginConfiguration().ShareSubtitlesAcrossSameCutVersions);
+        Assert.Empty(SubtitleManager.Siblings(target, enabled: false));
+        Assert.Equal(0, target.GroupReads);
+        Assert.Single(SubtitleManager.Siblings(target));
     }
 
     [Fact]
-    public void ExplicitForceDisablesReuse()
+    public async Task ExplicitForceDisablesReuse()
     {
-        var video = Film();
-        video.PrimaryVersionId = Guid.NewGuid().ToString();
-        Assert.False(SameCut.CanReuse(video, true, true));
+        var (source, target) = Pair();
+        File.WriteAllText(Full.Target(source.Path), Late);
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, Full, true, default)).Outcome);
+        Assert.Equal(0, target.GroupReads);
+        Assert.False(File.Exists(Full.Target(target.Path)));
     }
 
     [Fact]
@@ -223,16 +284,23 @@ public class SameCutTests : IDisposable
     [Fact]
     public async Task AnotherWriterWonBetweenCheckAndMove()
     {
-        var path = Path.Combine(_dir.FullName, "sub.srt");
-        Assert.False(await SameCut.PublishAsync(Early, path, default, () => File.WriteAllText(path, "raced")));
+        var (source, target) = Pair();
+        var path = Full.Target(target.Path);
+        File.WriteAllText(Full.Target(source.Path), Late);
+        _manager.Start = (_, _) =>
+        {
+            if (!File.Exists(path)) File.WriteAllText(path, "raced");
+            return 0;
+        };
+        Assert.Equal(SubtitleManager.GenerationOutcome.Skipped,
+            (await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         Assert.Equal("raced", File.ReadAllText(path));
-        Assert.Single(_dir.GetFiles());
+        Assert.Empty(_dir.GetFiles("*.tmp"));
     }
 
     private void Register(Video v)
     {
         _library.Setup(l => l.GetItemById(v.Id)).Returns(v);
-        _library.Setup(l => l.GetNewItemId(v.Path, typeof(Video))).Returns(v.Id);
     }
 
     [Fact]
@@ -249,29 +317,38 @@ public class SameCutTests : IDisposable
         b.LocalAlternateVersions = [d.Path];
         d.OwnerId = b.Id;
         Video[] group = [a, b, c, d];
+        a.Group = b.Group = group;
         foreach (var v in group) Register(v);
         foreach (var v in group)
-            Assert.Equal(group.Except([v]).OrderBy(x => x.Id), _manager.Siblings(v).OrderBy(x => x.Id));
+            Assert.Equal(group.Except([v]).OrderBy(x => x.Id), SubtitleManager.Siblings(v).OrderBy(x => x.Id));
     }
 
     [Fact]
     public void OwnershipAloneDoesNotMakeAPartAnAlternate()
     {
         var a = Film();
+        a.Group = [a, Film("Film.1080p.mkv")];
         Register(a);
         var part = Film("Film.cd2.mp4");
         part.OwnerId = a.Id;
-        Assert.Empty(_manager.Siblings(part));
+        Assert.Empty(SubtitleManager.Siblings(part));
     }
 
     private sealed class TestVideo : Video
     {
-        public int Reads;
+        public int Reads, GroupReads;
+        public Video[]? Group;
+        public string[] Languages = ["eng"];
+        public override IReadOnlyList<MediaSourceInfo> GetMediaSources(bool enablePathSubstitution)
+        {
+            GroupReads++;
+            return (Group ?? throw new MissingMethodException()).Select(v => new MediaSourceInfo { Id = v.Id.ToString("N") }).ToList();
+        }
         public override string GetInternalMetadataPath() => Path + ".metadata";
         public override IReadOnlyList<MediaStream> GetMediaStreams()
         {
             Reads++;
-            return [new() { Type = MediaStreamType.Audio, Language = "eng" }];
+            return Languages.Select(l => new MediaStream { Type = MediaStreamType.Audio, Language = l }).ToList();
         }
     }
 
@@ -279,7 +356,8 @@ public class SameCutTests : IDisposable
     {
         var source = new TestVideo { Path = Path.Combine(_dir.FullName, "Film.1080p.mkv"), RunTimeTicks = Duration, Id = Guid.NewGuid() };
         var target = new TestVideo { Path = Path.Combine(_dir.FullName, "Film.720p.mkv"), RunTimeTicks = Duration, Id = Guid.NewGuid() };
-        target.PrimaryVersionId = source.Id.ToString();
+        target.LocalAlternateVersions = [source.Path];
+        target.Group = [target, source];
         Register(source);
         Directory.CreateDirectory(source.GetInternalMetadataPath());
         File.WriteAllText(source.Path, "");
@@ -294,11 +372,119 @@ public class SameCutTests : IDisposable
         target.Path = Path.Combine(_dir.FullName, "Film.mkv");
         File.WriteAllText(Full.Target(source.Path), Early);
         File.WriteAllText(Path.ChangeExtension(source.Path, ".en.forced.noforeignlang"), "");
+        var dc = Film(Path.Combine(_dir.FullName, "Film.dc.mkv"));
+        Register(dc);
+        target.Group = [target, source, dc];
         File.WriteAllText(Path.Combine(_dir.FullName, "Film.dc.en.generated.srt"), Early);
         Assert.Empty(SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film.*.forced.noforeignlang"));
         Assert.Empty(SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film.*.srt"));
         File.WriteAllText(Full.Target(target.Path), Late);
         Assert.Equal(Full.Target(target.Path), Assert.Single(SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film.*.srt")));
+    }
+
+    [Theory]
+    [InlineData("Film.eng.generated.srt")]
+    [InlineData("Film.EN.WhisperSubs.srt")]
+    [InlineData("Film.en.OldLabel.generated.srt")]
+    [InlineData("Film[en].WhisperSubs.srt")]
+    [InlineData("Film.en.1080p.WhisperSubs.srt")]
+    [InlineData("Film.1080plus.en.generated.srt")]
+    public void KeepEverythingExceptKnownLongerSiblingNames(string file)
+    {
+        var (_, target) = Pair();
+        target.Path = Path.Combine(_dir.FullName, "Film.mkv");
+        var own = Path.Combine(_dir.FullName, file);
+        File.WriteAllText(own, Late);
+        Assert.Contains(own, SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film*.srt"));
+    }
+
+    [Fact]
+    public async Task PartialFullStaysInMemory()
+    {
+        var (source, target) = Pair();
+        File.WriteAllText(Full.Target(source.Path), Early);
+        var result = await _manager.TryReuseAsync(target, target.Path, Full, false, default);
+        Assert.Null(result.Outcome);
+        Assert.Equal(Early, result.Partial);
+        Assert.False(File.Exists(Full.Target(target.Path)));
+    }
+
+    [Theory]
+    [InlineData(0.0, 0.0, true)]
+    [InlineData(1.0, 1.05, true)]
+    [InlineData(1.0, 1.051, false)]
+    [InlineData(0.0, 0.050001, false)]
+    [InlineData(-0.1, 0.0, false)]
+    [InlineData(0.0, null, false)]
+    [InlineData(null, 0.0, false)]
+    public async Task BothSelectedTracksNeedStartTimesWithin50ms(double? first, double? second, bool copy)
+    {
+        var (source, target) = Pair();
+        source.Languages = target.Languages = ["fra", "eng"];
+        _manager.Start = (path, index) => index == 1 ? (path == source.Path ? first : second) : null;
+        File.WriteAllText(Full.Target(source.Path), Late);
+        await _manager.TryReuseAsync(target, target.Path, Full, false, default);
+        Assert.Equal(copy, File.Exists(Full.Target(target.Path)));
+    }
+
+    [Fact]
+    public async Task MissingApiDoesNotFailTheJobOrHideOwnFiles()
+    {
+        var (_, target) = Pair();
+        target.Group = null;
+        File.WriteAllText(Full.Target(target.Path), Late);
+        Assert.Single(SubtitleManager.FindGeneratedFiles(target, _dir.FullName, "Film.720p.*.srt"));
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
+        Assert.Equal(2, target.GroupReads);
+    }
+
+    [Fact]
+    public async Task LockedSourceDoesNotHideAnotherVersion()
+    {
+        var (source, target) = Pair();
+        var fallback = Film(Path.Combine(_dir.FullName, "Film.480p.mkv"));
+        File.WriteAllText(fallback.Path, "");
+        Register(fallback);
+        target.Group = [target, source, fallback];
+        File.WriteAllText(Full.Target(fallback.Path), Late);
+        using var locked = File.Open(Full.Target(source.Path), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        Assert.Equal(SubtitleManager.GenerationOutcome.Succeeded,
+            (await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
+        Assert.Equal(Late, File.ReadAllText(Full.Target(target.Path)));
+    }
+
+    [Theory]
+    [InlineData(30, true)]
+    [InlineData(31, false)]
+    public async Task FullPublishesOnlyWithinTheFinalThirtySeconds(int remaining, bool publish)
+    {
+        var (source, target) = Pair();
+        target.RunTimeTicks = source.RunTimeTicks = TimeSpan.FromSeconds(remaining + 3).Ticks;
+        File.WriteAllText(Full.Target(source.Path), Early);
+        var result = await _manager.TryReuseAsync(target, target.Path, Full, false, default);
+        Assert.Equal(publish, result.Outcome == SubtitleManager.GenerationOutcome.Succeeded);
+        Assert.Equal(publish, File.Exists(Full.Target(target.Path)));
+        Assert.Equal(publish ? null : Early, result.Partial);
+    }
+
+    [Fact]
+    public async Task CanaryCanFinishBeforeTheEndOfTheFilm()
+    {
+        var (source, target) = Pair();
+        var canary = Full with { Type = "translated", Language = "fr" };
+        File.WriteAllText(canary.Target(source.Path), Early);
+        Assert.Equal(SubtitleManager.GenerationOutcome.Succeeded,
+            (await _manager.TryReuseAsync(target, target.Path, canary, false, default)).Outcome);
+        Assert.Equal(Early, File.ReadAllText(canary.Target(target.Path)));
+    }
+
+    [Fact]
+    public async Task InvalidUtf8IsNotPublished()
+    {
+        var (source, target) = Pair();
+        File.WriteAllBytes(Full.Target(source.Path), [..System.Text.Encoding.UTF8.GetBytes(Late), 0xff]);
+        await _manager.TryReuseAsync(target, target.Path, Full, false, default);
+        Assert.False(File.Exists(Full.Target(target.Path)));
     }
 
     [Fact]
@@ -326,7 +512,7 @@ public class SameCutTests : IDisposable
     public void ShortTranslationStillNeedsTheEnd()
     {
         var translation = Full with { Type = "translated", AudioLanguage = "fr" };
-        Assert.False(translation.Usable(Early, TimeSpan.FromSeconds(20).Ticks));
+        Assert.False(translation.Usable(WhisperProvider.ParseLastSrtTimestamp(Early), TimeSpan.FromSeconds(20).Ticks));
     }
 
     [Fact]
@@ -334,17 +520,17 @@ public class SameCutTests : IDisposable
     {
         var (source, target) = Pair();
         var old = Path.Combine(source.GetInternalMetadataPath(), "Film.1080p.en.generated.srt");
-        File.WriteAllText(old, Early);
+        File.WriteAllText(old, Late);
         _library.Setup(l => l.GetLibraryOptions(target)).Returns(new MediaBrowser.Model.Configuration.LibraryOptions { SaveSubtitlesWithMedia = false });
         Assert.Equal(SubtitleManager.GenerationOutcome.Succeeded,
-            await _manager.TryReuseAsync(target, target.Path, Full, false, default));
+            (await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         var output = Path.Combine(target.GetInternalMetadataPath(), "Film.720p.en.WhisperSubs.srt");
-        Assert.Equal(Early, File.ReadAllText(output));
-        Assert.Equal(Early, File.ReadAllText(old));
+        Assert.Equal(Late, File.ReadAllText(output));
+        Assert.Equal(Late, File.ReadAllText(old));
         Assert.False(File.Exists(Full.Target(target.Path)));
         File.WriteAllText(output, "edited");
         Assert.Equal(SubtitleManager.GenerationOutcome.Skipped,
-            await _manager.TryReuseAsync(target, target.Path, Full, false, default));
+            (await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         Assert.Equal("edited", File.ReadAllText(output));
     }
 
@@ -352,13 +538,13 @@ public class SameCutTests : IDisposable
     public async Task RejectMissingMediaMismatchedRuntimeAndAbsentSourceBeforeReadingStreams()
     {
         var (source, target) = Pair();
-        Assert.Null(await _manager.TryReuseAsync(target, target.Path, Full, false, default));
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         File.WriteAllText(Full.Target(source.Path), Late);
         source.RunTimeTicks += TimeSpan.TicksPerMinute;
-        Assert.Null(await _manager.TryReuseAsync(target, target.Path, Full, false, default));
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         source.RunTimeTicks = Duration;
         File.Delete(source.Path);
-        Assert.Null(await _manager.TryReuseAsync(target, target.Path, Full, false, default));
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, Full, false, default)).Outcome);
         Assert.Equal(0, source.Reads);
         Assert.Equal(0, target.Reads);
     }
@@ -369,13 +555,13 @@ public class SameCutTests : IDisposable
         var (source, target) = Pair();
         var forced = Full with { Type = "forced" };
         File.WriteAllText(Path.ChangeExtension(source.Path, ".en.forced.noforeignlang"), "");
-        Assert.Null(await _manager.TryReuseAsync(target, target.Path, forced, false, default));
+        Assert.Null((await _manager.TryReuseAsync(target, target.Path, forced, false, default)).Outcome);
         var ownMarker = Path.ChangeExtension(target.Path, ".en.forced.noforeignlang");
         Assert.False(File.Exists(ownMarker));
         File.WriteAllText(ownMarker, "");
         File.WriteAllText(forced.Target(source.Path), Early);
         Assert.Equal(SubtitleManager.GenerationOutcome.Skipped,
-            await _manager.TryReuseAsync(target, target.Path, forced, false, default));
+            (await _manager.TryReuseAsync(target, target.Path, forced, false, default)).Outcome);
         Assert.False(File.Exists(forced.Target(target.Path)));
     }
 }

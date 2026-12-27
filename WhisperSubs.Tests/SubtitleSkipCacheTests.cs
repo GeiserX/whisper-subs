@@ -43,6 +43,7 @@ public class SubtitleSkipCacheTests
         yield return new object[] { (Action<PluginConfiguration>)(c => c.EnableTranslation = true) };
         yield return new object[] { (Action<PluginConfiguration>)(c => c.GenerateOriginalLanguageSubtitles = false) };
         yield return new object[] { (Action<PluginConfiguration>)(c => c.SkipIfSubtitleExists = false) };
+        yield return new object[] { (Action<PluginConfiguration>)(c => c.ShareSubtitlesAcrossSameCutVersions = false) };
         yield return new object[] { (Action<PluginConfiguration>)(c => c.IgnoreForcedSubtitles = false) };
         yield return new object[] { (Action<PluginConfiguration>)(c => c.CountImageSubtitlesAsPresent = true) };
         yield return new object[] { (Action<PluginConfiguration>)(c => c.EnableLyricsGeneration = true) };
