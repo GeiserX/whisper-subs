@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using WhisperSubs.Controller;
 using WhisperSubs.Setup;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
@@ -264,7 +266,7 @@ namespace WhisperSubs.Api
             }));
         }
 
-        /// <summary>This user's active request state for a specific item (drives the item-page badge).</summary>
+        /// <summary>This user's active request state for a specific item, or for the season, show or album it is in (drives the item-page badge).</summary>
         [HttpGet("Items/{itemId}/RequestStatus")]
         public async Task<ActionResult> GetItemRequestStatus([FromRoute] string itemId)
         {
@@ -286,11 +288,15 @@ namespace WhisperSubs.Api
                 return NotFound(new { error = "Item not found" });
             }
 
-            var normId = guid.ToString("N");
+            // A request for a season or a show covers its episodes, so their pages say so too.
+            var item = _libraryManager.GetItemById(guid);
+            var covering = new HashSet<Guid> { guid };
+            if (item != null) covering.UnionWith(item.GetParents().Select(p => p.Id));
+            if (item is Episode episode) covering.UnionWith(new[] { episode.SeasonId, episode.SeriesId });
             var mine = SubtitleRequestStore.Instance
                 .GetByUser(authInfo.User.Id.ToString("N"))
                 // Subtitle requests only: the badge means "Request Subs", not a translation.
-                .FirstOrDefault(r => r.ItemId == normId && r.Target == null && RequestPolicy.IsActive(r.State));
+                .FirstOrDefault(r => Guid.TryParse(r.ItemId, out var id) && covering.Contains(id) && r.Target == null && RequestPolicy.IsActive(r.State));
 
             return Ok(new { enabled = true, state = mine?.State.ToString() });
         }
