@@ -3989,6 +3989,7 @@
                                     banner.style.display = 'none';
                                 }
                                 WhisperSubsConfig.stopQueuePolling();
+                                WhisperSubsConfig.loadRequests();   // approved requests have just closed
                                 return;
                             }
 

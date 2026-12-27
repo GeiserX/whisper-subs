@@ -1,11 +1,13 @@
 using WhisperSubs.Providers;
 using WhisperSubs.Controller.Workers;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using WhisperSubs.Controller;
 using WhisperSubs.Setup;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
@@ -230,7 +232,7 @@ namespace WhisperSubs.Api
 
             if (config.AutoApproveUserRequests)
             {
-                SubtitleRequestService.EnqueueRequest(req.ItemId, lang, userTier, config, _libraryManager, _loggerFactory, _logger, translateTarget);
+                SubtitleRequestService.EnqueueRequest(req, config, _libraryManager, _loggerFactory, _logger);
             }
 
             return Accepted(new
@@ -276,7 +278,7 @@ namespace WhisperSubs.Api
             }));
         }
 
-        /// <summary>This user's active request state for a specific item (drives the item-page badge).</summary>
+        /// <summary>This user's active request state for a specific item, or for the season, show or album it is in (drives the item-page badge).</summary>
         [HttpGet("Items/{itemId}/RequestStatus")]
         public async Task<ActionResult> GetItemRequestStatus([FromRoute] string itemId)
         {
@@ -298,11 +300,17 @@ namespace WhisperSubs.Api
                 return NotFound(new { error = "Item not found" });
             }
 
-            var normId = guid.ToString("N");
-            var mine = SubtitleRequestStore.Instance
-                .GetByUser(authInfo.User.Id.ToString("N"))
-                // Subtitle requests only: the badge means "Request Subs", not a translation.
-                .FirstOrDefault(r => r.ItemId == normId && r.Target == null && RequestPolicy.IsActive(r.State));
+            // A request for a season or a show covers its episodes, so their pages say so too.
+            var item = _libraryManager.GetItemById(guid);
+            var parents = new HashSet<Guid>();
+            if (item != null && item.IsVisibleStandalone(authInfo.User))
+            {
+                parents.UnionWith(item.GetParents().Select(p => p.Id));
+                if (item is Episode episode) parents.UnionWith(new[] { episode.SeasonId, episode.SeriesId });
+            }
+
+            var mine = SubtitleRequestStore.Instance.FindCovering(
+                authInfo.User.Id.ToString("N"), guid, parents, isTitle: item?.IsFolder == false);
 
             return Ok(new { enabled = true, state = mine?.State.ToString() });
         }

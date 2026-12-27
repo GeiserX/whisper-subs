@@ -105,7 +105,7 @@ Files written by older versions are still recognised. Anything containing `.gene
 
 | Setting | Default | What it does |
 |---|---|---|
-| Enable Auto-Generation | Off | Lets the scheduled task sweep your libraries. With this off, subtitles are only ever produced by a manual Generate. |
+| Enable Auto-Generation | Off | Lets the scheduled task sweep your libraries. With this off, subtitles are made only for a manual Generate, a translation or an approved request. The task then only finishes what a restart interrupted. To hold that work back too, turn off the triggers of **Generate Subtitles** under Dashboard → Scheduled Tasks before the restart. |
 | Libraries | none selected | The checkbox list under Auto-Generation scopes the sweep. **With none selected, every library is scanned.** Selecting one or more restricts the sweep to those. It applies to the scheduled task only; a manual Generate on a single item ignores it. |
 | Enable Lyrics Generation (Experimental) | Off | Includes music libraries in the sweep and writes `.lrc` lyrics next to audio tracks. Whisper is trained on speech, not singing, so accuracy varies. See [Limitations](limitations.md#lyrics-generation-is-experimental). |
 | Pause generation during playback | Off | Pauses transcription on this server while any user is playing something, and continues when playback stops. A session paused on a title does not count. On Linux the running engine is suspended and continued, so a pause loses no work; on other systems the job is cancelled and retried from its partial output. A job on a remote worker starts at once and its requests keep running, but what it runs on this server (the audio extraction, and this server's Whisper detecting languages for a Qwen3-ASR or akou row) is suspended through playback on Linux like a local job. Useful when the same box transcodes and transcribes. |
@@ -335,7 +335,7 @@ Work is drained strongest tier first, and FIFO within a tier. Lower tiers never 
 | Background sweep priority | Background | Tier for the scheduled library sweep. The weakest tier. |
 | Requests per user per window | 5 | Requests one user may make per rolling window. `0` means unlimited. |
 | Rolling window (hours) | 24 | The rolling window the daily quota is measured over. |
-| Max active requests per user | 3 | Requests one user may have in flight at once. `0` means unlimited. |
+| Max active requests per user | 3 | Requests one user may have waiting or in the queue at once. A request stops counting when its subtitles are made, when it fails or when you decline it. `0` means unlimited. |
 | Max items per request | 200 | Ceiling on the fan-out when a user requests a season or a series. The settings page enforces a minimum of 1 and rewrites anything lower back to 200. |
 | Global active request cap | 500 | Ceiling on pending and queued requests across all users. `0` means unlimited. |
 

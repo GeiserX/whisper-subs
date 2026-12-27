@@ -78,6 +78,7 @@ namespace WhisperSubs.ScheduledTasks
             if (!config.EnableAutoGeneration)
             {
                 _logger.LogInformation("Auto-generation is disabled in configuration");
+                ResumeSavedWork(config);
                 return;
             }
 
@@ -104,6 +105,22 @@ namespace WhisperSubs.ScheduledTasks
             }
         }
 
+        /// <summary>
+        /// Continues what a person asked for before a restart. With auto-generation off there is no sweep, but
+        /// queued jobs and approved requests still have to run.
+        /// </summary>
+        private void ResumeSavedWork(Configuration.PluginConfiguration config)
+        {
+            if (!WorkerPlan.HasTranscriber(config)) return;
+
+            var queue = SubtitleQueueService.Instance;
+            SubtitleRequestService.RestoreSavedWork(config, _libraryManager, _logger);
+            if (queue.PriorityCount == 0) return;
+
+            var manager = new SubtitleManager(_libraryManager, _loggerFactory.CreateLogger<SubtitleManager>());
+            queue.EnsureDispatching(manager, config, _loggerFactory, _logger, CancellationToken.None);
+        }
+
         private async Task RunGenerationAsync(
             Configuration.PluginConfiguration config,
             SubtitleQueueService queue,
@@ -124,10 +141,10 @@ namespace WhisperSubs.ScheduledTasks
             // Restore persisted queue from disk (survives restarts). Pass the retry cap so an in-flight lease
             // that was killed mid-transcription is restored as one consumed attempt (RetryCount+1) and given
             // up on once out of budget — otherwise an item that OOM-kills every run boot-loops the queue.
-            var restored = queue.RestoreQueue(_libraryManager, _logger, config.JobMaxRetries);
-            if (restored > 0)
+            SubtitleRequestService.RestoreSavedWork(config, _libraryManager, _logger);
+            if (queue.PriorityCount > 0)
             {
-                _logger.LogInformation("Draining {Count} restored priority items before auto-generation", restored);
+                _logger.LogInformation("Draining {Count} priority items before auto-generation", queue.PriorityCount);
                 await queue.DrainPriorityAsync(manager, pool, requirements, config.JobMaxRetries, _logger, cancellationToken);
             }
 

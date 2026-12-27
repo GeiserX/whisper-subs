@@ -2223,7 +2223,7 @@ namespace WhisperSubs.Controller
         /// Handles macOS Unicode normalization (NFD vs NFC) and provides
         /// diagnostic logging when the file cannot be found.
         /// </summary>
-        private string? ResolveMediaPath(BaseItem item)
+        internal string? ResolveMediaPath(BaseItem item)
         {
             var rawPath = item.Path;
 
