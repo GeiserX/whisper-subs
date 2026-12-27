@@ -558,6 +558,11 @@ public class AkouDefaultTests
         Assert.False(WorkerPlan.NothingCanTranscribe(config, false));
         config.Workers[0].Enabled = false;
         Assert.True(WorkerPlan.NothingCanTranscribe(config, false));
+        config.Workers[0].Enabled = true;
+        config.Workers[0].ApiUrl = " ";
+        Assert.True(WorkerPlan.NothingCanTranscribe(config, false));
+        config.Workers = null!;
+        Assert.True(WorkerPlan.NothingCanTranscribe(config, false));
     }
 
     [Fact]
