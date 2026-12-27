@@ -305,9 +305,10 @@ namespace WhisperSubs
                 return ("ok",
                     "The WhisperSubs client script is injected at serve time via the File Transformation plugin — " +
                     "no changes to index.html on disk are needed (ideal for read-only web roots). If you don't see " +
-                    "it, hard-refresh your browser (Ctrl/Cmd+Shift+R) and make sure you're signed in as an " +
-                    "administrator — it's admin-only. The \"Generate Subtitles\" entry in an item's three-dot (⋮) " +
-                    "menu is the most reliable place.");
+                    "it, hard-refresh your browser (Ctrl/Cmd+Shift+R) and open a film or an episode: the " +
+                    "button is called \"Subtitles\" for an administrator and \"Request Subs\" for a viewer, once you " +
+                    "allow user requests. The \"Generate Subtitles\" entry in an item's three-dot (⋮) menu is the " +
+                    "most reliable place.");
             }
 
             if (scriptTagPresent)
@@ -317,8 +318,8 @@ namespace WhisperSubs
                     : "";
                 return ("ok",
                     "The WhisperSubs client script is injected." + alsoFt + " If you don't see it, hard-refresh your browser " +
-                    "(Ctrl/Cmd+Shift+R) and make sure you're signed in as an administrator — it's admin-only. The " +
-                    "\"Generate Subtitles\" entry in an item's three-dot (⋮) menu is the most reliable; the button on " +
+                    "(Ctrl/Cmd+Shift+R) and open a film or an episode: the button is called \"Subtitles\" for an administrator " +
+                    "and \"Request Subs\" for a viewer, once you allow user requests. The \"Generate Subtitles\" entry in an item's three-dot (⋮) menu is the most reliable; the button on " +
                     "the detail page depends on your Jellyfin theme/version, so if only the page button is missing, use the menu item.");
             }
 
