@@ -346,6 +346,26 @@ public class RequestStoreTests
     }
 
     [Fact]
+    public void LatestFor_ListsTheNewestRequestOfThatUser_ForADayAfterItEnded()
+    {
+        var store = new SubtitleRequestStore();
+        var film = Guid.NewGuid();
+        var day = TimeSpan.FromDays(1).Ticks;
+        SubtitleRequest Ask(string user, long now, string? target = null) => store.TryCreate(film.ToString("N"), "F", "Movie", "auto",
+            user, user, PriorityTier.Medium, 1, autoApprove: false, nowTicks: now, windowTicks: 1, dailyQuota: 0, activeCap: 0, globalCap: 0, target).Request!;
+
+        store.SetState(Ask("u", 10).Id, RequestState.Failed, 11);
+        store.SetState(Ask("u", 20).Id, RequestState.Declined, 21);
+        Ask("u", 5, "fr");
+        Ask("other", 30);
+
+        Assert.Equal(new (string?, RequestState)[] { (null, RequestState.Declined), ("fr", RequestState.Pending) },
+            store.LatestFor("u", film, new HashSet<Guid>(), true, 22).Select(r => (r.Target, r.State)));
+        Assert.Equal(new string?[] { "fr" }, store.LatestFor("u", film, new HashSet<Guid>(), true, 21 + day).Select(r => r.Target));
+        Assert.Empty(store.LatestFor("u", Guid.NewGuid(), new HashSet<Guid>(), true, 22));
+    }
+
+    [Fact]
     public void WaitsFor_IsFalseOnceTheJobEnded()
     {
         var store = new SubtitleRequestStore();
@@ -378,5 +398,26 @@ public class RequestStoreTests
         Assert.Null(store.FindCovering("alice", added, parents, isTitle: true));
         Assert.NotNull(store.FindCovering("alice", season, parents, isTitle: false));
         Assert.NotNull(store.FindCovering("alice", show, none, isTitle: false));
+    }
+
+    // The page of an episode says what happens to it, also when the season was asked for.
+    [Fact]
+    public void LatestFor_AnEpisodeShowsTheRequestOfItsSeason_WithItsOwnJobOnly()
+    {
+        Guid season = Guid.NewGuid(), a = Guid.NewGuid(), b = Guid.NewGuid();
+        var parents = new HashSet<Guid> { season };
+        var store = new SubtitleRequestStore();
+        var r = Create(store, "alice", season.ToString("N"), auto: false).Request!;
+        Assert.Equal(RequestState.Pending, Assert.Single(store.LatestFor("alice", a, parents, true, 1)).State);
+
+        string jobA = SubtitleQueueService.IdentityKey(a, "auto"), jobB = SubtitleQueueService.IdentityKey(b, "auto");
+        Assert.True(store.TryTransition(r.Id, RequestState.Pending, RequestState.Queued, 1, out _));
+        store.TrackJobs(r.Id, new[] { jobA, jobB }, 1);
+        Assert.Equal(new[] { jobA }, Assert.Single(store.LatestFor("alice", a, parents, true, 1)).Jobs);
+        Assert.Equal(2, Assert.Single(store.LatestFor("alice", season, new HashSet<Guid>(), false, 1)).Jobs.Count);
+
+        store.JobEnded(jobA, failed: false);
+        Assert.Empty(store.LatestFor("alice", a, parents, true, 1));
+        Assert.Single(store.LatestFor("alice", b, parents, true, 1));
     }
 }

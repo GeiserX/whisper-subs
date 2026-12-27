@@ -9,7 +9,7 @@ Everything the settings page does, it does over HTTP. This page lists those endp
 
 ## The REST API {#rest-api}
 
-All 49 endpoints live under `/Plugins/WhisperSubs`. Two controllers share that prefix: 44 admin endpoints and 5 user-facing ones.
+All 50 endpoints live under `/Plugins/WhisperSubs`. Two controllers share that prefix: 45 admin endpoints and 5 user-facing ones.
 
 Every admin endpoint needs an administrator token. [Diagnostics](diagnostics.md) covers creating an API key and which header to send. A browser tab sends no credentials, so opening any of these URLs directly returns 401.
 
@@ -35,6 +35,7 @@ The whole controller carries `[Authorize(Policy = "RequiresElevation")]`, so **a
 
 | Method | Path | Returns |
 |---|---|---|
+| GET | `Items/{itemId}/Jobs` | The jobs for one title, or for the titles in a season, show or album: `jobs`, one row per target, with how many titles are `waiting`, `running`, `made`, `nothingNew` or `failed`, the progress, the reason and the time of the last result. Results are kept for a day and not across a restart. The item page reads it. |
 | GET | `Queue` | The live queue: what is processing, what is left, counts of processed and failed, the last error, the current phase, a per-tier breakdown, how many user requests await approval, the next items in run order, and which worker holds which job. |
 | POST | `Setup/TestAkou` | `{ok, version, presets, bestAvailable, boundLanguages, queueDepth, translates, problems, message}`. Checks an akou server (`GET /v1/server` and `GET /v1/keys/me`) from this server. Takes `{url, key}` as the JSON body. When the URL is empty, invalid or cannot be resolved, the 200 answer has only `ok`, `message` and `problems`. |
 | POST | `Workers/TestConnection` | `{ok, message}`. Posts a short silent WAV to the worker's transcription route to prove reachability, auth and a working transcribe path. Never touches your library. Takes a worker definition as the JSON body. |
@@ -120,7 +121,7 @@ One further gate applies only to `Items/{itemId}/Request`: the item must be visi
 | GET | `TranslationTargets` | The languages a title can be translated into, as `[{ code, name }]`: English first, then the 24 Canary languages. The item page's **Translate into…** list reads it. |
 | POST | `Items/{itemId}/Request` | 202 when the request is created, 200 when it duplicates an active one. 429 over the daily quota or the per-user active cap, 503 when the global queue cap is full, 400 for an unsupported item type or language, 409 when nothing on the server can make it. Query: `language`, plus `target` for a translation request. With a target, `language` must be `auto` or absent and the target must be `en` or a Canary code. 409 means no engine can make the target, and it comes back before any quota is spent. Its message is a fixed sentence; the reason goes to the server log. |
 | GET | `Requests/Mine` | That user's own requests only. Never anyone else's, never a file path. |
-| GET | `Items/{itemId}/RequestStatus` | That user's active request state for one item, or for the season, show or album it belongs to, which is what the item-page badge reads. |
+| GET | `Items/{itemId}/RequestStatus` | That user's active request state for one item, or for the season, show or album it belongs to, which is what the item-page badge reads. `requests` adds that user's latest request for this item, one for each target: its state, whether it runs now, and when it last changed. |
 
 The tier of a user request is assigned on the server from the requester's role. It is never read from the request body.
 

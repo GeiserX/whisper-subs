@@ -14,6 +14,8 @@
     var translationTargets = null;   // [{ code, name }] from TranslationTargets, cached
     var pendingItemId = null;
     var menuObserver = null;
+    var shownBtn = null;      // the button of the item page on screen
+    var controlsFor = null;   // user id that the controls in the document were made for
 
     // Jellyfin's web client signs out and in without reloading the page, so what one user may do must not
     // answer for the next one. Returns the signed-in user's id, dropping the cache when it changed.
@@ -25,6 +27,16 @@
             caps = null;
         }
         return id;
+    }
+
+    // Jellyfin keeps pages it left in the document, so the next user could go back to the last one's page and
+    // read a reason that only an admin may see. Their controls and messages go as soon as the user changes.
+    function dropControlsOfLastUser() {
+        var id = window.ApiClient ? ApiClient.getCurrentUserId() : null;
+        if (id === controlsFor) return;
+        controlsFor = id;
+        document.querySelectorAll('.btnWhisperSubsDetail, .btnWhisperSubsTranslate, .whisperSubsTranslateStatus, .whisperSubsJobStatus')
+            .forEach(function (el) { el.remove(); });
     }
 
     // A failed lookup rejects, so resolveMode shows nothing and the next render asks again.
@@ -155,8 +167,10 @@
             return translateItem(itemId, target).then(function (response) {
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
                 var count = data && data.queued != null ? data.queued : 0;
-                setStatus('WhisperSubs: Queued ' + count + ' title(s) for ' + name +
-                    '. Titles that already have it, or whose audio is already ' + name + ', are skipped.');
+                setStatus('WhisperSubs: ' + (count === 0 ? 'Already in the queue for ' + name
+                    : 'Queued ' + count + ' title(s) for ' + name) +
+                    '. Titles that already have it, or whose audio is already ' + name + ', are skipped.', target);
+                showNewJob(itemId);
             }).catch(function (xhr) {
                 return adminErrorText(xhr, 'translation').then(setStatus);
             });
@@ -164,19 +178,20 @@
         setStatus('WhisperSubs: Requesting translation...');
         return requestTranslation(itemId, target).then(function (response) {
             var data = typeof response === 'string' ? JSON.parse(response) : response;
-            setStatus(userRequestResultText(data));
+            setStatus(userRequestResultText(data), target);
+            showNewJob(itemId);
         }).catch(function (xhr) {
             setStatus(userTranslateErrorText(xhr));
         });
     }
 
-    // What the server accepts for this item, as in MediaItemResolver: 'video' can be transcribed and
-    // translated, 'audio' only transcribed (lyrics). People, collections, playlists, live TV and folders
+    // What the server accepts for this item, as in MediaItemResolver: 'video' and 'show' can be transcribed
+    // and translated, 'audio' and 'album' only transcribed (lyrics). 'show' and 'album' hold many titles. People, collections, playlists, live TV and folders
     // are neither, and get no controls. A failed lookup answers null too, and the next render asks again.
     var ITEM_KINDS = {
         Movie: 'video', Episode: 'video', Video: 'video', MusicVideo: 'video', Trailer: 'video',
-        Series: 'video', Season: 'video',
-        Audio: 'audio', AudioBook: 'audio', MusicAlbum: 'audio'
+        Series: 'show', Season: 'show',
+        Audio: 'audio', AudioBook: 'audio', MusicAlbum: 'album'
     };
     function getItemKind(itemId) {
         try {
@@ -192,7 +207,7 @@
     // message go through textContent.
     function injectTranslateControl(page, anchor, mode, itemId) {
         getTranslationTargets().then(function (targets) {
-            if (!targets || targets.length === 0) return;
+            if (!targets || targets.length === 0 || !anchor.isConnected) return; // not connected: the user changed
             if (page.querySelector('.btnWhisperSubsTranslate')) return; // guard against a double inject
 
             var select = document.createElement('select');
@@ -219,9 +234,11 @@
             status.className = 'whisperSubsTranslateStatus';
             status.setAttribute('role', 'status');
             status.style.overflowWrap = 'anywhere'; // a server's reason can hold a long address
-            function setStatus(text) {
+            // acceptedFor: the target the server has just accepted, whose job line will replace this message.
+            function setStatus(text, acceptedFor) {
                 status.textContent = text;
-                status.style.marginBottom = '1em';
+                status.acceptedFor = acceptedFor;
+                status.style.marginBottom = text ? '1em' : '';
             }
 
             select.addEventListener('change', function () {
@@ -260,15 +277,159 @@
         });
     }
 
-    function getItemRequestStatus(itemId) {
+    // What the server knows about this title: its jobs for an admin, their own requests for a viewer.
+    function getItemStatus(mode, itemId) {
         try {
-            var url = ApiClient.getUrl('Plugins/WhisperSubs/Items/' + itemId + '/RequestStatus');
+            var url = ApiClient.getUrl('Plugins/WhisperSubs/Items/' + itemId + (mode === 'admin' ? '/Jobs' : '/RequestStatus'));
             return ApiClient.ajax({ type: 'GET', url: url, dataType: 'json' }).then(function (resp) {
                 return typeof resp === 'string' ? JSON.parse(resp) : resp;
             }).catch(function () { return null; });
         } catch (e) {
             return Promise.resolve(null);
         }
+    }
+
+    // "16:47", or "Mon 16:47" when that was not today.
+    function clock(when) {
+        var d = new Date(when), form = { hour: '2-digit', minute: '2-digit' };
+        if (isNaN(d.getTime())) return 'an unknown time';
+        if (d.toDateString() !== new Date().toDateString()) form.weekday = 'short';
+        return d.toLocaleString([], form);
+    }
+
+    // One row of the admin's job status in words: { text, busy, percent }. A title is one job, so it gets a
+    // sentence; a season, show or album gets counts.
+    function jobText(job, single) {
+        var busy = job.waiting + job.running > 0;
+        var percent = job.running === 1 && job.progress > 0 ? job.progress : 0;
+        var why = job.reason ? ' ' + job.reason : '';
+        if (!single) {
+            var parts = [[job.running, 'being made now'], [job.waiting, 'waiting'], [job.made, 'made'],
+                [job.nothingNew, 'with nothing new to make'], [job.failed, 'failed']]
+                .filter(function (p) { return p[0] > 0; })
+                .map(function (p) { return p[0] + ' ' + p[1]; });
+            return { text: parts.join(', ') + '.' + why, busy: busy, percent: 0 };
+        }
+        if (job.running) return { text: 'Being made now.', busy: true, percent: percent };
+        if (job.waiting) {
+            return { text: (job.retrying ? 'The last try failed. Waiting to try again.' : 'Waiting in the queue.') + why, busy: true };
+        }
+        var at = clock(job.endedAt);
+        if (job.failed) return { text: 'Failed at ' + at + '.' + why, busy: false };
+        if (job.made) return { text: 'Made at ' + at + '.', busy: false, reload: ' Reload this page to choose it in the list.' };
+        return { text: 'Checked at ' + at + '. There was nothing new to make.', busy: false };
+    }
+
+    // The same for a viewer's own request. Branches on the server's state names only.
+    function requestText(request) {
+        var at = clock(request.updatedAt);
+        if (request.state === 'Pending') return { text: 'Waiting for an admin to approve your request.', busy: true };
+        if (request.state === 'Queued') return { text: request.running ? 'Being made now.' : 'Approved, and waiting in the queue.', busy: true };
+        // Finished also when the subtitle was there already, so this does not promise a new one.
+        if (request.state === 'Completed') {
+            return { text: 'Your request was finished at ' + at + '.', busy: false, reload: ' If the subtitle is not in the list, reload this page.' };
+        }
+        if (request.state === 'Declined') return { text: 'An admin declined your request at ' + at + '.', busy: false };
+        return { text: 'Your request failed at ' + at + '. Ask the admin of this server.', busy: false };
+    }
+
+    // The lines under the title that say what happens to this title's subtitles. Everything goes through
+    // textContent. The percentage is hidden from screen readers, which would read out every step.
+    function createJobLines(page, row) {
+        var box = page.querySelector('.whisperSubsJobStatus');
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'whisperSubsJobStatus';
+            box.setAttribute('role', 'status');
+            box.style.overflowWrap = 'anywhere'; // a reason can hold a long address
+            var content = page.querySelector('.detailPagePrimaryContent');
+            if (content) content.insertAdjacentElement('afterbegin', box);
+            else row.insertAdjacentElement('afterend', box);
+        }
+        var shown = null;
+        function show(lines) {
+            var text = lines.map(function (l) { return l.text; }).join('\n');
+            if (text !== shown) {
+                shown = text;
+                box.textContent = '';
+                lines.forEach(function (l) {
+                    var div = document.createElement('div');
+                    var words = document.createElement('span');
+                    words.textContent = l.text;
+                    var percent = document.createElement('span');
+                    percent.setAttribute('aria-hidden', 'true');
+                    div.appendChild(words);
+                    div.appendChild(percent);
+                    box.appendChild(div);
+                });
+                box.style.marginBottom = lines.length ? '1em' : '';
+            }
+            lines.forEach(function (l, i) { box.children[i].children[1].textContent = l.percent ? ' ' + l.percent + '%' : ''; });
+        }
+        show([]);
+        return show;
+    }
+
+    // Shows the state of this title's jobs, and asks again while something is still to happen. onStatus gets
+    // every answer and the rows in it. Returns the function that asks now.
+    function followTitle(mode, itemId, kind, btn, show, onStatus) {
+        var user = ApiClient.getCurrentUserId();
+        var timer = null, asked = 0, busy = false, seenBusy = {};
+
+        function later(ms) {
+            clearTimeout(timer);
+            timer = setTimeout(function () {
+                // Jellyfin keeps a page it left in the document, hidden.
+                if (btn.isConnected && btn.offsetParent === null) return later(ms);
+                refresh();
+            }, ms);
+        }
+
+        // expectWork: something was just queued, so keep asking even when this lookup fails.
+        function refresh(expectWork) {
+            busy = busy || !!expectWork;
+            if (!btn.isConnected || ApiClient.getCurrentUserId() !== user) return;
+            var mine = ++asked;
+            Promise.all([getItemStatus(mode, itemId), getTranslationTargets()]).then(function (found) {
+                if (mine !== asked || ApiClient.getCurrentUserId() !== user) return; // a newer answer is on its way
+                var status = found[0], names = {};
+                if (!status) { // the lookup failed, which says nothing
+                    later(15000);
+                    return;
+                }
+                found[1].forEach(function (t) { names[t.code] = t.name; });
+                var rows = (mode === 'admin' ? status.jobs : status.requests) || [];
+                var single = kind === 'video' || kind === 'audio';
+                function named(target, text) {
+                    return (target ? names[target] || target : kind === 'audio' || kind === 'album' ? 'Lyrics' : 'Subtitles') + ': ' + text;
+                }
+                var lines = rows.map(function (row) {
+                    var line = mode === 'admin' ? jobText(row, single) : requestText(row);
+                    var key = row.target || '';
+                    if (line.busy) seenBusy[key] = true;
+                    else if (line.reload && single && seenBusy[key]) line.text += line.reload;
+                    line.text = named(row.target, line.text);
+                    return line;
+                });
+                // An episode of an approved season leaves the request when it is done, however it ended.
+                Object.keys(seenBusy).forEach(function (key) {
+                    if (rows.some(function (r) { return (r.target || '') === key; })) return;
+                    lines.push({ text: named(key, 'No longer waiting. Reload this page to see whether the subtitle was made.'), busy: false });
+                });
+                show(lines);
+                onStatus(status, rows);
+                busy = !!status.state || lines.some(function (l) { return l.busy; });
+                if (busy) later(expectWork ? 2000 : mode === 'admin' && single ? 5000 : 15000); // a job often starts at once
+            });
+        }
+        return refresh;
+    }
+
+    // Brings the item's page up to date after something was queued, also when Jellyfin has it hidden.
+    function showNewJob(itemId) {
+        document.querySelectorAll('.btnWhisperSubsDetail').forEach(function (btn) {
+            if (btn.whisperSubs && btn.whisperSubs.itemId === itemId) btn.whisperSubs.refresh(true);
+        });
     }
 
     // Client-side result text for a user request. Branches on the server's state ENUM name only (a
@@ -308,6 +469,7 @@
     function runAction(mode, itemId) {
         if (mode === 'admin') {
             return announceIfSlow('WhisperSubs: Queuing...', generateSubtitles(itemId)).then(function (response) {
+                showNewJob(itemId);
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
                 var count = data && data.queued != null ? data.queued : (data && data.count) || 1;
                 showToast(count === 0 ? 'WhisperSubs: Already in the queue'
@@ -319,6 +481,7 @@
         return announceIfSlow('WhisperSubs: Requesting...', requestSubtitles(itemId)).then(function (response) {
             var data = typeof response === 'string' ? JSON.parse(response) : response;
             showToast(userRequestResultText(data));
+            showNewJob(itemId);
             return data && data.state;
         }).catch(function (xhr) {
             showToast(userRequestErrorText(xhr));
@@ -457,10 +620,20 @@
             var row = page.querySelector('.mainDetailButtons, .detailButtons, .itemActionsBottom, .detailButtonsContainer');
             if (!row) return;
 
-            if (row.querySelector('.btnWhisperSubsDetail')) return;
+            var there = row.querySelector('.btnWhisperSubsDetail');
+            if (there) {
+                // Back on a page Jellyfin kept: what it says may be old.
+                if (there !== shownBtn && there.whisperSubs && there.whisperSubs.itemId === itemId) {
+                    shownBtn = there;
+                    there.whisperSubs.refresh();
+                }
+                return;
+            }
 
+            var user = ApiClient.getCurrentUserId();
             Promise.all([getItemKind(itemId), resolveMode()]).then(function (found) {
                 var kind = found[0], info = found[1];
+                if (ApiClient.getCurrentUserId() !== user) return;
                 if (!kind || info.mode === 'none') return;
                 if (row.querySelector('.btnWhisperSubsDetail')) return; // re-check after async
 
@@ -481,32 +654,21 @@
 
                 // A viewer's button shows the state of their request, from the moment they make it. It is
                 // asked again while the page is open, so a declined or finished request frees the button.
-                var viewer = ApiClient.getCurrentUserId();
-                function watchRequest() {
-                    setTimeout(function () {
-                        if (!btn.isConnected || ApiClient.getCurrentUserId() !== viewer) return;
-                        if (btn.offsetParent === null) return watchRequest(); // a page Jellyfin keeps hidden
-                        getItemRequestStatus(itemId).then(function (st) {
-                            if (!st) return watchRequest(); // the lookup failed, which says nothing
-                            if (st.state) return showRequestState(st.state);
-                            btn.querySelector('.detailButton-icon-text').textContent = label;
-                            btn.title = 'Request subtitles';
-                            btn.disabled = false;
-                        });
-                    }, 15000);
-                }
+                var sending = false; // an answer that arrives during a press must not free the button
                 function showRequestState(state) {
-                    watchRequest();
-                    btn.querySelector('.detailButton-icon-text').textContent = (state === 'Pending') ? 'Awaiting approval' : 'Queued';
-                    btn.title = (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
-                    btn.disabled = true;
+                    btn.querySelector('.detailButton-icon-text').textContent =
+                        !state ? label : (state === 'Pending') ? 'Awaiting approval' : 'Queued';
+                    btn.title = !state ? 'Request subtitles'
+                        : (state === 'Pending') ? 'Subtitle request pending approval' : 'Subtitle request queued';
+                    btn.disabled = sending || !!state;
                 }
 
                 btn.addEventListener('click', function (e) {
                     e.preventDefault();
                     if (btn.disabled) return;
-                    btn.disabled = true;
+                    btn.disabled = sending = true;
                     runAction(info.mode, itemId).then(function (state) {
+                        sending = false;
                         if (info.mode === 'user' && state) {
                             showRequestState(state);
                             return;
@@ -516,14 +678,19 @@
                 });
 
                 row.appendChild(btn);
-                if (kind === 'video') injectTranslateControl(page, btn, info.mode, itemId);
+                if (kind === 'video' || kind === 'show') injectTranslateControl(page, btn, info.mode, itemId);
 
-                // For a user, reflect any existing active request on the button (persistent feedback).
-                if (info.mode === 'user') {
-                    getItemRequestStatus(itemId).then(function (st) {
-                        if (st && st.state) showRequestState(st.state);
-                    });
-                }
+                var refresh = followTitle(info.mode, itemId, kind, btn, createJobLines(page, row), function (status, rows) {
+                    if (info.mode === 'user') showRequestState(status.state);
+                    var message = page.querySelector('.whisperSubsTranslateStatus');
+                    if (message && message.acceptedFor && rows.some(function (r) { return r.target === message.acceptedFor; })) {
+                        message.textContent = message.style.marginBottom = '';
+                        message.acceptedFor = null;
+                    }
+                });
+                btn.whisperSubs = { itemId: itemId, refresh: refresh };
+                shownBtn = btn;
+                refresh();
             });
         } catch (err) {
             console.debug('[WhisperSubs] injectDetailButton error', err);
@@ -534,15 +701,20 @@
     // Jellyfin rebuilds the detail DOM on each SPA navigation, so re-run on nav + render.
     var detailInjectTimer = null;
     function scheduleDetailInject() {
+        dropControlsOfLastUser();
         // Cheap early-exit: this fires on every DOM mutation via the body observer, so on non-detail
         // pages (library grids, home, search) do almost nothing. A detail page always carries an item
         // id in the hash; if there's none, skip without touching the timer.
-        if ((window.location.hash || '').indexOf('id=') === -1) return;
+        if ((window.location.hash || '').indexOf('id=') === -1) { shownBtn = null; return; }
         if (detailInjectTimer) clearTimeout(detailInjectTimer);
         detailInjectTimer = setTimeout(injectDetailButton, 150);
     }
     window.addEventListener('hashchange', scheduleDetailInject);
     window.addEventListener('popstate', scheduleDetailInject);
+    // Back in this tab: another tab, or an admin, may have changed what the page says.
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && shownBtn && shownBtn.whisperSubs) shownBtn.whisperSubs.refresh();
+    });
     var detailObserver = new MutationObserver(scheduleDetailInject);
 
     // Our tag sits in <head> without defer, so this file runs before <body> exists and before anyone is

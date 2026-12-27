@@ -341,9 +341,37 @@ namespace WhisperSubs.Controller
                 // Subtitle requests only: the badge means "Request Subs", not a translation.
                 return _requests.FirstOrDefault(r => r.UserId == userId && r.Target == null && RequestPolicy.IsActive(r.State)
                     && Guid.TryParse(r.ItemId, out var id)
-                    && (id == itemId || (parents.Contains(id)
-                        && (!isTitle || r.State == RequestState.Pending
-                            || r.Jobs?.Any(j => SubtitleQueueService.ItemIdOf(j) == itemId) == true))));
+                    && (id == itemId || CoversFromAbove(r, id, itemId, parents, isTitle)));
+            }
+        }
+
+        private static bool CoversFromAbove(SubtitleRequest r, Guid requested, Guid itemId, IReadOnlySet<Guid> parents, bool isTitle)
+            => RequestPolicy.IsActive(r.State) && parents.Contains(requested)
+                && (!isTitle || r.State == RequestState.Pending
+                    || r.Jobs?.Any(j => SubtitleQueueService.ItemIdOf(j) == itemId) == true);
+
+        /// <summary>
+        /// What a user asked for this item, one request for each target: an active one for its season, show or
+        /// album, else the newest for the item itself, which is listed for a day after it closed. With the jobs it
+        /// still waits for, and of a request from above only the jobs for this title.
+        /// </summary>
+        internal List<(string? Target, RequestState State, List<string> Jobs, long UpdatedTicks)> LatestFor(
+            string userId, Guid itemId, IReadOnlySet<Guid> parents, bool isTitle, long nowTicks)
+        {
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                return _requests
+                    .Where(r => r.UserId == userId && Guid.TryParse(r.ItemId, out var id)
+                        && (id == itemId || CoversFromAbove(r, id, itemId, parents, isTitle)))
+                    .GroupBy(r => r.Target ?? "")
+                    .OrderBy(g => g.Key, StringComparer.Ordinal)
+                    .Select(g => g.OrderByDescending(r => RequestPolicy.IsActive(r.State)).ThenByDescending(r => r.CreatedTicks).First())
+                    .Where(r => RequestPolicy.IsActive(r.State) || nowTicks - r.UpdatedTicks < JobHistory.Kept.Ticks)
+                    .Select(r => (r.Target, r.State,
+                        (r.Jobs ?? new List<string>()).Where(j => !isTitle || SubtitleQueueService.ItemIdOf(j) == itemId).ToList(),
+                        r.UpdatedTicks))
+                    .ToList();
             }
         }
 
