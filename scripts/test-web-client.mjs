@@ -208,7 +208,7 @@ const tests = {
     await page.openItem();
     page.button().listeners.click({ preventDefault() {} });
     await page.tick();
-    assert.deepEqual(page.toasts, ['WhisperSubs: Queued 1 item(s) for subtitle generation. Subtitles already made are kept.'], 'one message per press');
+    assert.deepEqual(page.toasts, ['WhisperSubs: Accepted for 1 title(s). Subtitles already made are kept.'], 'one message per press');
   },
 };
 
