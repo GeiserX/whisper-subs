@@ -407,6 +407,42 @@ public class QueueRetryAndRestoreTests
         Assert.False(store.TrackJobs(request.Id, new[] { key }, 1));   // closed for good
     }
 
+    // The request hears of the end first. If Jellyfin stops in between, queue.json still has the job, so its retry
+    // count is not lost; and no new request can wait for a job that is gone.
+    [Fact]
+    public void JobEnded_IsRaisedWhileTheJobIsStillInTheQueue()
+    {
+        var film = NewItem();
+        var addedInside = new List<bool>();
+        var q = new SubtitleQueueService();
+        q.JobEnded = (_, _) => addedInside.Add(q.Enqueue(film, "auto"));
+
+        q.Enqueue(film, "auto");
+        Assert.True(q.TryDequeuePriority(out var job));
+        Assert.False(q.RetryOrRelease(job!, maxRetries: 0));
+        q.Enqueue(film, "auto");
+        Assert.True(q.TryDequeuePriority(out _));
+        q.ReleaseInFlightAndPersist(SubtitleQueueService.IdentityKey(film.Id, "auto"), failed: false);
+
+        Assert.Equal(new[] { false, false }, addedInside);
+    }
+
+    [Fact]
+    public void AJobQueuedBeforeTheRestore_TakesOverItsSavedCopy()
+    {
+        var film = NewItem();
+        var job = new SubtitleWorkItem { Item = film, Language = "auto", Tier = PriorityTier.Medium };
+        QueueEntry Saved(string language, int tier, int retries, bool force) => new()
+        { ItemId = film.Id.ToString("N"), Language = language, Tier = tier, RetryCount = retries, Force = force };
+
+        var merged = SubtitleQueueService.WithSavedState(job, (
+            new List<QueueEntry> { Saved("en", 0, 9, true) },   // another job
+            new List<QueueEntry> { Saved("auto", (int)PriorityTier.High, 2, true) }));
+
+        Assert.Equal((true, PriorityTier.High, 3), (merged.Force, merged.Tier, merged.RetryCount));
+        Assert.Same(job, SubtitleQueueService.WithSavedState(job, null));
+    }
+
     // The saved queue drops an entry once the same job is live, so both must have the same identity.
     [Theory]
     [InlineData("en", null)]

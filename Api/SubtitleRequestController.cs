@@ -290,13 +290,15 @@ namespace WhisperSubs.Api
 
             // A request for a season or a show covers its episodes, so their pages say so too.
             var item = _libraryManager.GetItemById(guid);
-            var covering = new HashSet<Guid> { guid };
-            if (item != null) covering.UnionWith(item.GetParents().Select(p => p.Id));
-            if (item is Episode episode) covering.UnionWith(new[] { episode.SeasonId, episode.SeriesId });
-            var mine = SubtitleRequestStore.Instance
-                .GetByUser(authInfo.User.Id.ToString("N"))
-                // Subtitle requests only: the badge means "Request Subs", not a translation.
-                .FirstOrDefault(r => Guid.TryParse(r.ItemId, out var id) && covering.Contains(id) && r.Target == null && RequestPolicy.IsActive(r.State));
+            var parents = new HashSet<Guid>();
+            if (item != null && item.IsVisibleStandalone(authInfo.User))
+            {
+                parents.UnionWith(item.GetParents().Select(p => p.Id));
+                if (item is Episode episode) parents.UnionWith(new[] { episode.SeasonId, episode.SeriesId });
+            }
+
+            var mine = SubtitleRequestStore.Instance.FindCovering(
+                authInfo.User.Id.ToString("N"), guid, parents, isTitle: item?.IsFolder == false);
 
             return Ok(new { enabled = true, state = mine?.State.ToString() });
         }

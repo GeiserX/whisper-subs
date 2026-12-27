@@ -118,7 +118,7 @@ namespace WhisperSubs.Controller
         private readonly List<SubtitleRequest> _requests = new();
         private bool _restored;
 
-        // Requests read back from disk in state Queued. See TakeInterrupted.
+        // Requests read back from disk in state Queued. See Interrupted.
         private readonly HashSet<string> _interrupted = new();
 
         // Terminal requests older than this are pruned on write to bound growth (kept well beyond any
@@ -299,19 +299,51 @@ namespace WhisperSubs.Controller
         }
 
         /// <summary>
-        /// The approved requests that were still open when Jellyfin last stopped, once per start. Their jobs
-        /// are queued again: the queue may have lost them, and versions before 4.18.1 never closed a request.
-        /// The jobs are a copy, because a running job can end while the caller walks through them.
+        /// The approved requests that were still open when Jellyfin last stopped. Their jobs are queued again: the
+        /// queue may have lost them, and versions before 4.18.1 never closed a request. Each is listed until
+        /// <see cref="Resumed"/>. The jobs are a copy, because a running job can end while the caller walks them.
         /// </summary>
-        internal List<(SubtitleRequest Request, List<string>? Jobs)> TakeInterrupted()
+        internal List<(SubtitleRequest Request, List<string>? Jobs)> Interrupted()
         {
             lock (_gate)
             {
                 EnsureRestoredLocked();
-                var open = _requests.Where(r => _interrupted.Contains(r.Id) && r.State == RequestState.Queued)
+                return _requests.Where(r => _interrupted.Contains(r.Id) && r.State == RequestState.Queued)
                     .Select(r => (r, r.Jobs?.ToList())).ToList();
-                _interrupted.Clear();
-                return open;
+            }
+        }
+
+        /// <summary>The jobs of an interrupted request are queued again.</summary>
+        internal void Resumed(string id)
+        {
+            lock (_gate) _interrupted.Remove(id);
+        }
+
+        /// <summary>Whether an approved request still waits for a job.</summary>
+        internal bool WaitsFor(string id, string job)
+        {
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                return _requests.Any(r => r.Id == id && r.State == RequestState.Queued && r.Jobs?.Contains(job) == true);
+            }
+        }
+
+        /// <summary>
+        /// Whether a user's active subtitle request covers a title through its season, show or album. Once it is
+        /// approved, only the titles it still waits for count: a new episode is not in it.
+        /// </summary>
+        internal SubtitleRequest? FindCovering(string userId, Guid itemId, IReadOnlySet<Guid> parents, bool isTitle)
+        {
+            lock (_gate)
+            {
+                EnsureRestoredLocked();
+                // Subtitle requests only: the badge means "Request Subs", not a translation.
+                return _requests.FirstOrDefault(r => r.UserId == userId && r.Target == null && RequestPolicy.IsActive(r.State)
+                    && Guid.TryParse(r.ItemId, out var id)
+                    && (id == itemId || (parents.Contains(id)
+                        && (!isTitle || r.State == RequestState.Pending
+                            || r.Jobs?.Any(j => SubtitleQueueService.ItemIdOf(j) == itemId) == true))));
             }
         }
 

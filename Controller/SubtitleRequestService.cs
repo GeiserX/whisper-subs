@@ -51,21 +51,11 @@ namespace WhisperSubs.Controller
             var store = SubtitleRequestStore.Instance;
             try
             {
-                var item = Guid.TryParse(request.ItemId, out var guid) ? libraryManager.GetItemById(guid) : null;
-                var leaves = item == null
-                    ? new List<BaseItem>()
-                    : MediaItemResolver.ResolveLeafItems(item, request.Target == null && config.EnableLyricsGeneration, libraryManager);
-
-                // A translate job reads the language from the audio.
-                var language = request.Target == null ? request.Language : "auto";
-                if (!store.TrackJobs(request.Id,
-                        leaves.Select(l => SubtitleQueueService.IdentityKey(l.Id, language, request.Target)), DateTime.UtcNow.Ticks))
-                {
-                    return 0;
-                }
+                var leaves = TitlesOf(request, config, libraryManager);
+                if (!Track(request, leaves)) return 0;
 
                 // Never forced: a user request keeps an existing subtitle or translation.
-                var queued = leaves.Count(leaf => SubtitleQueueService.Instance.Enqueue(leaf, language, request.Tier, target: request.Target));
+                var queued = leaves.Count(leaf => SubtitleQueueService.Instance.Enqueue(leaf, LanguageOf(request), request.Tier, target: request.Target));
 
                 logger.LogInformation("[Request] Enqueued {Queued} of {Total} item(s) for {ItemId} [{Tier}]",
                     queued, leaves.Count, request.ItemId, request.Tier);
@@ -78,49 +68,73 @@ namespace WhisperSubs.Controller
             }
         }
 
+        private static List<BaseItem> TitlesOf(SubtitleRequest request, PluginConfiguration config, ILibraryManager libraryManager)
+        {
+            var item = Guid.TryParse(request.ItemId, out var guid) ? libraryManager.GetItemById(guid) : null;
+            return item == null
+                ? new List<BaseItem>()
+                : MediaItemResolver.ResolveLeafItems(item, request.Target == null && config.EnableLyricsGeneration, libraryManager);
+        }
+
+        // A translate job reads the language from the audio.
+        private static string LanguageOf(SubtitleRequest request) => request.Target == null ? request.Language : "auto";
+
+        private static bool Track(SubtitleRequest request, List<BaseItem> titles)
+            => SubtitleRequestStore.Instance.TrackJobs(
+                request.Id,
+                titles.Select(t => SubtitleQueueService.IdentityKey(t.Id, LanguageOf(request), request.Target)),
+                DateTime.UtcNow.Ticks);
+
         /// <summary>
-        /// Queues the approved requests again that were still open when Jellyfin last stopped. Runs once per
-        /// start, after the saved queue is restored, so a job already in it keeps its retry count. Only the jobs
-        /// a request still waits for are queued: one that was given up on, because it stops Jellyfin on every
-        /// run, must not come back. The caller starts the drain.
+        /// Puts back what was queued when Jellyfin last stopped: the saved queue, then the jobs that approved
+        /// requests still wait for. A request from a version that kept no job list gets one first, so it hears
+        /// when the restore gives up on a job. A job that was given up on, because it stops Jellyfin on every
+        /// run, must not come back. What fails is tried again at the next run. The caller starts the drain.
         /// </summary>
-        public static void ResumeInterrupted(
+        public static void RestoreSavedWork(
             PluginConfiguration config,
             ILibraryManager libraryManager,
             ILogger logger)
         {
             var queue = SubtitleQueueService.Instance;
-            foreach (var (request, jobs) in SubtitleRequestStore.Instance.TakeInterrupted())
+            var store = SubtitleRequestStore.Instance;
+
+            foreach (var (request, jobs) in store.Interrupted())
             {
-                if (jobs == null)
+                if (jobs != null) continue;
+                try
                 {
-                    try
-                    {
-                        QueueTitles(request, config, libraryManager, logger);   // saved by an older version
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogError(ex, "[Request] Could not resume the request for {Item}", request.ItemName);
-                    }
-
-                    continue;
+                    Track(request, TitlesOf(request, config, libraryManager));
                 }
-
-                var language = request.Target == null ? request.Language : "auto";
-                foreach (var job in jobs)
+                catch (Exception ex)
                 {
-                    BaseItem? item = null;
-                    try
+                    logger.LogError(ex, "[Request] Could not read the titles of the request for {Item}", request.ItemName);
+                }
+            }
+
+            if (!queue.RestoreQueue(libraryManager, logger, config.JobMaxRetries)) return;
+
+            foreach (var (request, jobs) in store.Interrupted())
+            {
+                if (jobs == null) continue;
+                try
+                {
+                    foreach (var job in jobs)
                     {
-                        item = SubtitleQueueService.ItemIdOf(job) is { } id ? libraryManager.GetItemById(id) : null;
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogError(ex, "[Request] Could not look up a title of the request for {Item}", request.ItemName);
+                        var item = SubtitleQueueService.ItemIdOf(job) is { } id ? libraryManager.GetItemById(id) : null;
+                        lock (queue.Gate)
+                        {
+                            if (!store.WaitsFor(request.Id, job)) continue;   // it ended meanwhile
+                            if (item != null) queue.Enqueue(item, LanguageOf(request), request.Tier, target: request.Target);
+                            else queue.JobEnded(job, true);   // no longer in the library
+                        }
                     }
 
-                    if (item != null) queue.Enqueue(item, language, request.Tier, target: request.Target);
-                    else queue.JobEnded(job, true);   // no longer in the library
+                    store.Resumed(request.Id);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "[Request] Could not resume the request for {Item}", request.ItemName);
                 }
             }
         }

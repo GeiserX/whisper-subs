@@ -321,9 +321,9 @@ public class RequestStoreTests
         Assert.Null(pending.Jobs);
     }
 
-    // Requests an older version left Queued have no job list. They are handed out once per start.
+    // Requests an older version left Queued have no job list. They are listed until they are queued again.
     [Fact]
-    public void TakeInterrupted_HandsOutApprovedRequestsFromDisk_Once()
+    public void Interrupted_ListsApprovedRequestsFromDisk_UntilTheyAreQueuedAgain()
     {
         const string json = """
             [
@@ -338,8 +338,45 @@ public class RequestStoreTests
         Create(store, "alice", "new", auto: true);
         store.JobEnded("x|auto", failed: true);   // given up on while the queue was restored: not run again
 
-        Assert.Equal(new[] { "old" }, store.TakeInterrupted().Select(r => r.Request.Id));
-        Assert.Empty(store.TakeInterrupted());
+        Assert.Equal(new[] { "old" }, store.Interrupted().Select(r => r.Request.Id));
+        Assert.Equal(new[] { "old" }, store.Interrupted().Select(r => r.Request.Id));   // a failed attempt loses nothing
+        store.Resumed("old");
+        Assert.Empty(store.Interrupted());
         Assert.Equal(RequestState.Failed, store.GetById("closed")!.State);
+    }
+
+    [Fact]
+    public void WaitsFor_IsFalseOnceTheJobEnded()
+    {
+        var store = new SubtitleRequestStore();
+        var r = Create(store, "alice", "show", auto: true).Request!;
+        store.TrackJobs(r.Id, new[] { "a|auto", "b|auto" }, 1);
+
+        Assert.True(store.WaitsFor(r.Id, "a|auto"));
+        store.JobEnded("a|auto", failed: false);
+        Assert.False(store.WaitsFor(r.Id, "a|auto"));
+        Assert.True(store.WaitsFor(r.Id, "b|auto"));
+    }
+
+    // A show request covers every episode while it waits for approval, then only the episodes it was approved with.
+    [Fact]
+    public void FindCovering_ANewEpisodeIsNotPartOfAnApprovedShow()
+    {
+        Guid show = Guid.NewGuid(), known = Guid.NewGuid(), added = Guid.NewGuid(), season = Guid.NewGuid();
+        var parents = new HashSet<Guid> { show };
+        var none = new HashSet<Guid>();
+        var store = new SubtitleRequestStore();
+        var r = Create(store, "alice", show.ToString("N"), auto: false).Request!;
+
+        Assert.NotNull(store.FindCovering("alice", added, parents, isTitle: true));
+        Assert.Null(store.FindCovering("bob", added, parents, isTitle: true));
+        Assert.Null(store.FindCovering("alice", added, none, isTitle: true));
+
+        Assert.True(store.TryTransition(r.Id, RequestState.Pending, RequestState.Queued, 1, out _));
+        store.TrackJobs(r.Id, new[] { SubtitleQueueService.IdentityKey(known, "auto") }, 1);
+        Assert.NotNull(store.FindCovering("alice", known, parents, isTitle: true));
+        Assert.Null(store.FindCovering("alice", added, parents, isTitle: true));
+        Assert.NotNull(store.FindCovering("alice", season, parents, isTitle: false));
+        Assert.NotNull(store.FindCovering("alice", show, none, isTitle: false));
     }
 }
